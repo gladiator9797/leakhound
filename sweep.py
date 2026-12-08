@@ -1,0 +1,270 @@
+#!/usr/bin/env python3
+"""
+leakhound sweep — research wave driver for authorized secret-prevalence studies.
+
+Methodology (NDSS'19 "How Bad Can It Git?" style, adapted to LLM keys):
+  1. Candidate pool: GitHub CODE SEARCH for LLM key literals / env-var names
+     (default branch only; several queries, paginated, rate-limit polite).
+  2. Filter: drop forks, oversized repos; random-seeded sample (reproducible).
+  3. Scan: leakhound per repo — bare clone, FULL history, format+context rules,
+     in-memory zip scan, hard caps.
+  4. Verify: read-only whoami endpoints ONLY, every ALIVE requires a mutated
+     bogus-value control (contrast). No completions/inference calls, ever.
+  5. Aggregate: prevalence per provider, masked summary. Full values stay in the
+     local findings.json dataset — handle as restricted research data; never
+     publish, commit, or use credentials. Disclose live findings to the provider.
+
+Run:  python3 -I sweep.py --out ../leakhound-out/wave1 --sample 120
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import random
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+
+TOOL = Path(__file__).resolve().parent / "leakhound.py"
+
+# High-yield directed queries: env-var names in committed .env files + key literals in code
+QUERIES = [
+    "OPENROUTER_API_KEY path:.env",
+    "sk-or-v1- path:.env",
+    "sk-or-v1- language:Python",
+    "sk-or-v1- language:JavaScript",
+    "ANTHROPIC_API_KEY path:.env",
+    "sk-ant-api03- language:Python",
+    "GROQ_API_KEY path:.env",
+    "gsk_ path:.env",
+    "GOOGLE_API_KEY path:.env",
+    "AIza path:.env",
+    "DEEPSEEK_API_KEY path:.env",
+    "OPENAI_API_KEY path:.env",
+]
+
+SEARCH_MIN_INTERVAL = 6.5   # code search secondary rate limit ~10/min
+SEARCH_SLEEP_ON_403 = 25.0
+
+
+def gh_api_json(args, timeout=60):
+    p = subprocess.run(["gh", "api", "-X", "GET"] + args,
+                       capture_output=True, text=True, timeout=timeout)
+    if p.returncode != 0:
+        return None
+    try:
+        return json.loads(p.stdout)
+    except json.JSONDecodeError:
+        return None
+
+
+def harvest(out_dir: Path, pages_per_query: int) -> list[str]:
+    pool, qmeta = {}, []
+    last_call = 0.0
+    for q in QUERIES:
+        total, contributed = 0, 0
+        for page in range(1, pages_per_query + 1):
+            wait = SEARCH_MIN_INTERVAL - (time.monotonic() - last_call)
+            if wait > 0:
+                time.sleep(wait)
+            data = gh_api_json(["search/code", "-f", f"q={q}",
+                                "-f", "per_page=100", "-f", f"page={page}"])
+            last_call = time.monotonic()
+            if not isinstance(data, dict) or "items" not in data:
+                print(f"[sweep] query {q!r} page {page}: throttled/failed — backing off", flush=True)
+                time.sleep(SEARCH_SLEEP_ON_403)
+                data = gh_api_json(["search/code", "-f", f"q={q}",
+                                    "-f", "per_page=100", "-f", f"page={page}"])
+                last_call = time.monotonic()
+                if not isinstance(data, dict):
+                    break
+            total = data.get("total_count", total)
+            for it in data.get("items", []):
+                name = (it.get("repository") or {}).get("full_name")
+                if name and name not in pool:
+                    pool[name] = q
+                    contributed += 1
+            if len(data.get("items", [])) < 100:
+                break
+        qmeta.append({"query": q, "total_count": total, "pages": pages_per_query,
+                      "new_repos_contributed": contributed})
+        print(f"[sweep] {q!r}: total_count={total} new_repos={contributed} pool={len(pool)}", flush=True)
+    (out_dir / "queries.json").write_text(json.dumps(qmeta, indent=2))
+    return sorted(pool)
+
+
+def repo_meta(name: str):
+    d = gh_api_json(["repos", name], timeout=30)
+    if not isinstance(d, dict):
+        return None
+    return {"full_name": d.get("full_name", name), "fork": d.get("fork", True),
+            "size_kb": d.get("size", 0), "archived": d.get("archived", False),
+            "pushed_at": d.get("pushed_at", "")}
+
+
+def pick_sample(pool, cap, size_cap_kb, seed, out_dir: Path) -> list[dict]:
+    metas, errors = [], 0
+    for i, name in enumerate(pool[:cap]):
+        m = repo_meta(name)
+        if m is None:
+            errors += 1
+            continue
+        metas.append(m)
+        if (i + 1) % 50 == 0:
+            print(f"[sweep] metadata {i+1}/{min(len(pool), cap)}", flush=True)
+        time.sleep(0.12)
+    ok = [m for m in metas if not m["fork"] and not m["archived"]
+          and 0 < m["size_kb"] <= size_cap_kb]
+    rng = random.Random(seed)
+    sample = rng.sample(ok, min(len(ok), 10**9))  # keep full ok-list; sample applied by caller size
+    (out_dir / "pool.json").write_text(json.dumps(
+        {"pool_size": len(pool), "meta_ok": len(metas), "meta_errors": errors,
+         "eligible": len(ok), "seed": seed,
+         "eligible_repos": sorted(m["full_name"] for m in ok)}, indent=2))
+    return ok
+
+
+def scan_repo(repo: str, out_dir: Path, timeout: int, max_mb: int, delay: float) -> dict:
+    safe = repo.replace("/", "-")
+    d = out_dir / safe
+    log = (d / "scan.log")
+    d.mkdir(parents=True, exist_ok=True)
+    cmd = [sys.executable, "-I", str(TOOL), f"https://github.com/{repo}",
+           "--out", str(d), "--timeout", str(timeout), "--max-total-mb", str(max_mb),
+           "--verify-delay", str(delay)]
+    t0 = time.monotonic()
+    with open(log, "w") as lf:
+        p = subprocess.run(cmd, stdout=lf, stderr=subprocess.STDOUT, timeout=timeout + 120)
+    return {"repo": repo, "exit": p.returncode, "seconds": round(time.monotonic() - t0, 1)}
+
+
+def mask(v: str) -> str:
+    return (v[:6] + "…" + v[-4:]) if len(v) > 12 else v[:2] + "…"
+
+
+def aggregate(out_dir: Path, repos: list[str], seed: int, queries) -> dict:
+    rows = []
+    scanned = 0
+    for repo in repos:
+        fj = out_dir / repo.replace("/", "-") / "findings.json"
+        if not fj.exists():
+            continue
+        scanned += 1
+        try:
+            data = json.loads(fj.read_text())
+        except Exception:
+            continue
+        for f in data.get("findings", []):
+            if f.get("tier") != "llm":
+                continue
+            v = (f.get("verified") or {})
+            fs = f.get("first_seen") or {}
+            rows.append({"repo": repo, "provider": f["provider"], "rule": f["rule"],
+                         "verdict": v.get("verdict", "NOT_CHECKED"),
+                         "severity": f["severity"], "masked": f["value_masked"],
+                         "loc": f"{f['file']}:{f['line']}", "commit": fs.get("sha", "?"),
+                         "date": fs.get("date", "?"), "detail": (v.get("detail") or "")[:160]})
+    from collections import Counter
+    by_pv = Counter((r["provider"], r["verdict"]) for r in rows)
+    alive = [r for r in rows if r["verdict"] == "ALIVE"]
+    summary = {
+        "methodology": {"sample_size_target": len(repos), "repos_scanned": scanned,
+                        "seed": seed, "queries": queries,
+                        "verification": "read-only whoami + mutated bogus-value control",
+                        "note": "code search indexes default branch; scan covered full history"},
+        "llm_candidates": len(rows),
+        "verdicts": {"ALIVE": len(alive),
+                     "DEAD": sum(1 for r in rows if r["verdict"] == "DEAD"),
+                     "UNVERIFIED": sum(1 for r in rows if r["verdict"] == "UNVERIFIED"),
+                     "NOT_CHECKED": sum(1 for r in rows if r["verdict"] == "NOT_CHECKED")},
+        "per_provider": {f"{p}/{v}": n for (p, v), n in sorted(by_pv.items())},
+        "alive": alive,
+    }
+    (out_dir / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False))
+    # masked human summary
+    L = ["# leakhound wave summary (MASKED)", "",
+         f"- Repos scanned: {scanned}/{len(repos)} (seed={seed})",
+         f"- LLM candidates: {len(rows)} | ALIVE={len(alive)} DEAD={summary['verdicts']['DEAD']} "
+         f"UNVERIFIED={summary['verdicts']['UNVERIFIED']} NOT_CHECKED={summary['verdicts']['NOT_CHECKED']}",
+         "", "| provider | verdict | n |", "|---|---|---|"]
+    for (p, v), n in sorted(by_pv.items()):
+        L.append(f"| {p} | {v} | {n} |")
+    if alive:
+        L += ["", "## ALIVE (masked — full values only in local findings.json)", "",
+              "| provider | key (masked) | repo | location | commit | response |",
+              "|---|---|---|---|---|---|"]
+        for r in alive:
+            L.append(f"| {r['provider']} | `{r['masked']}` | {r['repo']} | `{r['loc']}` | "
+                     f"{r['commit']} {r['date']} | {r['detail']} |")
+        L += ["", "## Disclosure guidance", "",
+              "Each ALIVE key belongs to a third party. Do not use it beyond the whoami check.",
+              "Report to the provider's security contact for revocation (Google VRP for AIza,",
+              "provider security email / security.txt for the rest), or the owning repo's maintainer.",
+              "Prevalence numbers may be published; key values may not."]
+    (out_dir / "SUMMARY.md").write_text("\n".join(L))
+    return summary
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--out", required=True, help="wave output dir (masked summary + full dataset)")
+    ap.add_argument("--sample", type=int, default=120, help="repos to scan this wave")
+    ap.add_argument("--pages-per-query", type=int, default=3)
+    ap.add_argument("--meta-cap", type=int, default=600, help="max repo metadata lookups")
+    ap.add_argument("--repo-size-cap-kb", type=int, default=200000)
+    ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--timeout", type=int, default=600)
+    ap.add_argument("--max-total-mb", type=int, default=128)
+    ap.add_argument("--verify-delay", type=float, default=0.6)
+    ap.add_argument("--seed", type=int, default=1337)
+    ap.add_argument("--repos-file", help="skip harvesting; scan repos from file (name per line)")
+    args = ap.parse_args()
+
+    out_dir = Path(args.out).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    if args.repos_file:
+        repos = [l.strip() for l in open(args.repos_file) if l.strip() and not l.startswith("#")]
+        pick = repos[:args.sample]
+        seed_note = f"from {args.repos_file}"
+    else:
+        pool = harvest(out_dir, args.pages_per_query)
+        eligible = pick_sample(pool, args.meta_cap, args.repo_size_cap_kb, args.seed, out_dir)
+        rng = random.Random(args.seed)
+        pick = rng.sample(eligible, min(len(eligible), args.sample))
+        seed_note = f"pool={len(pool)} eligible={len(eligible)}"
+        repos_file = out_dir / "repos.txt"
+        repos_file.write_text("\n".join(m["full_name"] for m in pick))
+    print(f"[sweep] sample={len(pick)} ({seed_note}) workers={args.workers}", flush=True)
+
+    results = []
+    with ThreadPoolExecutor(max_workers=args.workers) as ex:
+        futs = {ex.submit(scan_repo, r["full_name"] if isinstance(r, dict) else r,
+                          out_dir, args.timeout, args.max_total_mb, args.verify_delay): r
+                for r in pick}
+        done = 0
+        for fut in as_completed(futs):
+            try:
+                res = fut.result()
+            except Exception as e:
+                res = {"repo": str(futs[fut]), "exit": -1, "seconds": 0, "error": str(e)}
+            results.append(res)
+            done += 1
+            print(f"[sweep] [{done}/{len(pick)}] {res['repo']} exit={res['exit']} ({res['seconds']}s)", flush=True)
+
+    (out_dir / "scans.json").write_text(json.dumps(results, indent=2))
+    summary = aggregate(out_dir, [r["repo"] for r in results], args.seed,
+                        args.repos_file and "repos-file" or [q for q in QUERIES])
+    v = summary["verdicts"]
+    print(f"\n[sweep] DONE repos_scanned={summary['methodology']['repos_scanned']} "
+          f"llm_candidates={summary['llm_candidates']} "
+          f"ALIVE={v['ALIVE']} DEAD={v['DEAD']} UNVERIFIED={v['UNVERIFIED']}", flush=True)
+    print(f"[sweep] summary: {out_dir/'SUMMARY.md'} | full dataset (restricted): {out_dir}/", flush=True)
+
+
+if __name__ == "__main__":
+    main()

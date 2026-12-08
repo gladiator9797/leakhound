@@ -86,3 +86,20 @@ Use only against repositories you are authorized to audit (your org, an engageme
 bug-bounty program that covers it). If you find someone's live key: report it to the owner/program
 for revocation — **never use it**, even read-only beyond the whoami check. Dead keys are not
 findings; say so explicitly. UNVERIFIED is not ALIVE — no claims without the control contrast.
+
+## Research sweeps (`sweep.py`)
+
+For authorized prevalence studies (e.g. approved academic research on public-code secret sprawl,
+NDSS'19 "How Bad Can It Git?" methodology adapted to LLM keys):
+
+```bash
+python3 -I sweep.py --out ../leakhound-out/wave1 --sample 120 --workers 4
+```
+
+Pipeline: GitHub code search (LLM key literals + `*.env` env-var names, paginated, rate-limit
+polite) → filter forks/archived/oversized → random-seeded reproducible sample → leakhound scans
+(full history, bounded concurrency) → aggregate prevalence per provider with masked SUMMARY.md.
+Full values live only in the local `findings.json` dataset — treat as restricted research data:
+never publish, commit, or use credentials; disclose ALIVE findings to the provider's security
+contact for revocation. Every wave is reproducible via `--seed`; `queries.json` / `pool.json` /
+`scans.json` record the methodology trail.
