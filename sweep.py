@@ -117,29 +117,47 @@ def harvest(out_dir: Path, pages_per_query: int, queries=None) -> list[str]:
     return names
 
 
-def repo_meta(name: str):
-    d = gh_api_json(["repos/" + name], timeout=30)
-    if not isinstance(d, dict):
-        time.sleep(5)  # likely secondary rate limit — one retry
-        d = gh_api_json(["repos/" + name], timeout=30)
-    if not isinstance(d, dict):
-        return None
-    return {"full_name": d.get("full_name", name), "fork": d.get("fork", True),
-            "size_kb": d.get("size", 0), "archived": d.get("archived", False),
-            "pushed_at": d.get("pushed_at", "")}
+def repo_meta_graphql(names: list[str]) -> dict[str, dict]:
+    """Batched metadata via GraphQL aliases — 80 repos/request instead of 600 REST calls
+    (REST secondary rate limits trigger around sustained ~5 rps and cascade-fail)."""
+    out: dict[str, dict] = {}
+    B = 80
+    for i in range(0, len(names), B):
+        chunk = names[i:i + B]
+        parts = []
+        for j, full in enumerate(chunk):
+            o, n = full.split("/", 1)
+            parts.append(f'r{j}: repository(owner:{json.dumps(o)}, name:{json.dumps(n)})'
+                         '{nameWithOwner isFork isArchived diskUsage pushedAt}')
+        p = subprocess.run(["gh", "api", "graphql", "-f", "query=query{" + " ".join(parts) + "}"],
+                           capture_output=True, text=True, timeout=90)
+        if p.returncode != 0:
+            print(f"[sweep] graphql batch {i//B}: {p.stderr.strip()[:200]}", flush=True)
+            time.sleep(15)
+            continue
+        try:
+            data = json.loads(p.stdout).get("data") or {}
+        except json.JSONDecodeError:
+            continue
+        got = 0
+        for j, full in enumerate(chunk):
+            r = data.get(f"r{j}")
+            if r and r.get("nameWithOwner"):
+                out[full] = {"full_name": r["nameWithOwner"], "fork": bool(r.get("isFork")),
+                             "size_kb": r.get("diskUsage") or 0,
+                             "archived": bool(r.get("isArchived")),
+                             "pushed_at": r.get("pushedAt", "")}
+                got += 1
+        print(f"[sweep] graphql batch {i//B}: {got}/{len(chunk)} repos", flush=True)
+        time.sleep(2.0)
+    return out
 
 
 def pick_sample(pool, cap, size_cap_kb, seed, out_dir: Path) -> list[dict]:
-    metas, errors = [], 0
-    for i, name in enumerate(pool[:cap]):
-        m = repo_meta(name)
-        if m is None:
-            errors += 1
-        else:
-            metas.append(m)
-        if (i + 1) % 50 == 0:
-            print(f"[sweep] metadata {i+1}/{min(len(pool), cap)} ok={len(metas)} err={errors}", flush=True)
-        time.sleep(0.2)
+    names = pool[:cap]
+    metas = repo_meta_graphql(names)
+    errors = len(names) - len(metas)
+    metas = list(metas.values())
     ok = [m for m in metas if not m["fork"] and not m["archived"]
           and 0 < m["size_kb"] <= size_cap_kb]
     (out_dir / "pool.json").write_text(json.dumps(
@@ -243,6 +261,7 @@ def main():
     ap.add_argument("--verify-delay", type=float, default=0.6)
     ap.add_argument("--seed", type=int, default=1337)
     ap.add_argument("--repos-file", help="skip harvesting; scan repos from file (name per line)")
+    ap.add_argument("--pool-file", help="skip code search; reuse harvested pool names file")
     ap.add_argument("--queries", choices=["wave1", "wave2"], default="wave1",
                     help="query family (wave2 = extended providers/surfaces)")
     ap.add_argument("--exclude-file", help="file with repo names to skip (previous waves, dorks)")
@@ -255,6 +274,14 @@ def main():
         repos = [l.strip() for l in open(args.repos_file) if l.strip() and not l.startswith("#")]
         pick = repos[:args.sample]
         seed_note = f"from {args.repos_file}"
+    elif args.pool_file:
+        pool = [l.strip() for l in open(args.pool_file) if l.strip() and not l.startswith("#")]
+        print(f"[sweep] pool reused from {args.pool_file}: {len(pool)} repos", flush=True)
+        eligible = pick_sample(pool, args.meta_cap, args.repo_size_cap_kb, args.seed, out_dir)
+        rng = random.Random(args.seed)
+        pick = rng.sample(eligible, min(len(eligible), args.sample))
+        seed_note = f"pool={len(pool)} eligible={len(eligible)}"
+        (out_dir / "repos.txt").write_text("\n".join(m["full_name"] for m in pick))
     else:
         queries = QUERIES if args.queries == "wave1" else QUERIES + QUERIES_WAVE2
         pool = harvest(out_dir, args.pages_per_query, queries)
