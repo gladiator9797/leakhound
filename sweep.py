@@ -47,6 +47,24 @@ QUERIES = [
     "OPENAI_API_KEY path:.env",
 ]
 
+# Extended query families (wave2+): more providers, more file surfaces, more languages
+QUERIES_WAVE2 = [
+    "sk-or-v1- language:TypeScript",
+    "OPENROUTER_API_KEY language:Python",
+    "OPENAI_API_KEY path:.env.local",
+    "OPENAI_API_KEY path:.env.production",
+    "sk-proj- path:.env",
+    "MISTRAL_API_KEY path:.env",
+    "XAI_API_KEY path:.env",
+    "FIREWORKS_API_KEY path:.env",
+    "TOGETHER_API_KEY path:.env",
+    "COHERE_API_KEY path:.env",
+    "ZHIPUAI_API_KEY path:.env",
+    "MOONSHOT_API_KEY path:.env",
+    "gsk_ language:Python",
+    "sk-ant-api03- language:JavaScript",
+]
+
 SEARCH_MIN_INTERVAL = 6.5   # code search secondary rate limit ~10/min
 SEARCH_SLEEP_ON_403 = 25.0
 
@@ -62,10 +80,10 @@ def gh_api_json(args, timeout=60):
         return None
 
 
-def harvest(out_dir: Path, pages_per_query: int) -> list[str]:
+def harvest(out_dir: Path, pages_per_query: int, queries=None) -> list[str]:
     pool, qmeta = {}, []
     last_call = 0.0
-    for q in QUERIES:
+    for q in (queries or QUERIES):
         total, contributed = 0, 0
         for page in range(1, pages_per_query + 1):
             wait = SEARCH_MIN_INTERVAL - (time.monotonic() - last_call)
@@ -225,6 +243,9 @@ def main():
     ap.add_argument("--verify-delay", type=float, default=0.6)
     ap.add_argument("--seed", type=int, default=1337)
     ap.add_argument("--repos-file", help="skip harvesting; scan repos from file (name per line)")
+    ap.add_argument("--queries", choices=["wave1", "wave2"], default="wave1",
+                    help="query family (wave2 = extended providers/surfaces)")
+    ap.add_argument("--exclude-file", help="file with repo names to skip (previous waves, dorks)")
     args = ap.parse_args()
 
     out_dir = Path(args.out).resolve()
@@ -235,7 +256,13 @@ def main():
         pick = repos[:args.sample]
         seed_note = f"from {args.repos_file}"
     else:
-        pool = harvest(out_dir, args.pages_per_query)
+        queries = QUERIES if args.queries == "wave1" else QUERIES + QUERIES_WAVE2
+        pool = harvest(out_dir, args.pages_per_query, queries)
+        if args.exclude_file:
+            excl = {l.strip() for l in open(args.exclude_file) if l.strip() and not l.startswith("#")}
+            before = len(pool)
+            pool = [n for n in pool if n not in excl]
+            print(f"[sweep] excluded {before - len(pool)} repos from {args.exclude_file}", flush=True)
         eligible = pick_sample(pool, args.meta_cap, args.repo_size_cap_kb, args.seed, out_dir)
         rng = random.Random(args.seed)
         pick = rng.sample(eligible, min(len(eligible), args.sample))
@@ -261,7 +288,8 @@ def main():
 
     (out_dir / "scans.json").write_text(json.dumps(results, indent=2))
     summary = aggregate(out_dir, [r["repo"] for r in results], args.seed,
-                        args.repos_file and "repos-file" or [q for q in QUERIES])
+                        args.repos_file and "repos-file" or
+                        (QUERIES if args.queries == "wave1" else QUERIES + QUERIES_WAVE2))
     v = summary["verdicts"]
     print(f"\n[sweep] DONE repos_scanned={summary['methodology']['repos_scanned']} "
           f"llm_candidates={summary['llm_candidates']} "
