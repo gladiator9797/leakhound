@@ -94,11 +94,16 @@ def harvest(out_dir: Path, pages_per_query: int) -> list[str]:
                       "new_repos_contributed": contributed})
         print(f"[sweep] {q!r}: total_count={total} new_repos={contributed} pool={len(pool)}", flush=True)
     (out_dir / "queries.json").write_text(json.dumps(qmeta, indent=2))
-    return sorted(pool)
+    names = sorted(pool)
+    (out_dir / "pool.txt").write_text("\n".join(names))
+    return names
 
 
 def repo_meta(name: str):
-    d = gh_api_json(["repos", name], timeout=30)
+    d = gh_api_json(["repos/" + name], timeout=30)
+    if not isinstance(d, dict):
+        time.sleep(5)  # likely secondary rate limit — one retry
+        d = gh_api_json(["repos/" + name], timeout=30)
     if not isinstance(d, dict):
         return None
     return {"full_name": d.get("full_name", name), "fork": d.get("fork", True),
@@ -112,15 +117,13 @@ def pick_sample(pool, cap, size_cap_kb, seed, out_dir: Path) -> list[dict]:
         m = repo_meta(name)
         if m is None:
             errors += 1
-            continue
-        metas.append(m)
+        else:
+            metas.append(m)
         if (i + 1) % 50 == 0:
-            print(f"[sweep] metadata {i+1}/{min(len(pool), cap)}", flush=True)
-        time.sleep(0.12)
+            print(f"[sweep] metadata {i+1}/{min(len(pool), cap)} ok={len(metas)} err={errors}", flush=True)
+        time.sleep(0.2)
     ok = [m for m in metas if not m["fork"] and not m["archived"]
           and 0 < m["size_kb"] <= size_cap_kb]
-    rng = random.Random(seed)
-    sample = rng.sample(ok, min(len(ok), 10**9))  # keep full ok-list; sample applied by caller size
     (out_dir / "pool.json").write_text(json.dumps(
         {"pool_size": len(pool), "meta_ok": len(metas), "meta_errors": errors,
          "eligible": len(ok), "seed": seed,
