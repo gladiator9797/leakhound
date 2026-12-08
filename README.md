@@ -1,0 +1,88 @@
+# leakhound
+
+Git repo secret-leak scanner with a **primary focus on LLM/AI provider API keys** (OpenRouter,
+OpenAI, Anthropic, Gemini, Groq, xAI, DeepSeek, Mistral, Cerebras, Fireworks, Together, Cohere,
+Hugging Face, Replicate, Perplexity, Moonshot, DashScope/Qwen, Zhipu/GLM …), plus ~50 classic
+provider rules (AWS, GitHub, GitLab, Slack, Stripe, SendGrid, …), filename/keystore rules and an
+entropy sweep.
+
+**Input**: a repository link — GitHub / GitLab / Bitbucket / any https git remote, or a local path.
+**Output**: `findings.json` (full values) + `report.md` — with **liveness verdicts**. Only
+`ALIVE` (verified live) findings are reportable; `DEAD` keys are rotation-only notes.
+
+## Usage
+
+```bash
+# scan any repo link (full history, all branches + tags), verify keys live
+python3 -I leakhound.py https://github.com/<owner>/<repo>
+
+# GitLab / Bitbucket links work the same
+python3 -I leakhound.py https://gitlab.com/<group>/<project>
+python3 -I leakhound.py https://bitbucket.org/<workspace>/<slug>
+
+# useful flags
+--llm-only            # report only LLM-tier findings
+--no-verify           # skip live verification (detection only)
+--redact              # mask values even in findings.json
+--include-prs         # also fetch GitHub PR head refs (refs/pull/*)
+--max-total-mb 256    # soft byte budget (default 256 MB of blob content)
+--timeout 1800        # wall-clock cap
+--keep                # keep the bare clone for inspection
+--list-rules          # show all rules + which have live verification
+--selftest            # synthetic repo with planted keys incl. deleted-file history
+```
+
+Exit codes: `1` = at least one ALIVE finding, `0` = clean/nothing alive, `2` = error.
+
+## Liveness verification (the core discipline)
+
+A hit is only **reportable if proven live**. Verification is strictly:
+
+1. **Read-only whoami-style endpoints only** — e.g. OpenRouter `GET /api/v1/key`, OpenAI
+   `GET /v1/models`, Anthropic `GET /v1/models`, Gemini `GET /v1beta/models`, HF
+   `GET /api/whoami-v2`, Replicate `GET /v1/account`, Slack `auth.test`, Stripe `GET /v1/balance` …
+   **No completions/inference calls** — those cost the victim money and would be unauthorized use.
+2. **Mutated bogus-value control** — every positive is calibrated: the same endpoint must reject a
+   mutated copy of the key. Only the contrast (real accepted + mutated rejected) proves `ALIVE`.
+   Endpoints that accept the bogus key are flagged `UNVERIFIED` (no auth validation), never `ALIVE`.
+3. **Body-level error contracts** — providers like Slack answer `HTTP 200 {"ok":false}`; these are
+   treated as negative. Gemini's `400 INVALID_ARGUMENT` on bad keys is classified as `DEAD`.
+4. Verdicts: `ALIVE` (reportable) / `DEAD` (provider rejected — rotation only, not reportable) /
+   `UNVERIFIED` (rate-limit, network, non-validating endpoint, or no read-only check exists — no claim).
+
+## Safety model (scanned repos are hostile data — trojans/backdoors expected)
+
+* Repos are cloned **bare** — no working tree is ever materialized, so no postinstall hooks, build
+  scripts, or "looks-like-source" trojan can ever execute.
+* git is hardened per run: `core.hooksPath` → empty dir, `fsmonitor=false`, `fsckObjects=true`,
+  system/global git config nulled (`GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_GLOBAL=/dev/null`),
+  credential prompts disabled (`GIT_TERMINAL_PROMPT=0`, askpass stub, ssh BatchMode).
+* Blob contents are **only regex-scanned in memory** — never executed, never imported, never
+  extracted to disk (zip/jar/apk/ipa members are read in-memory with bomb caps: 50 MB/archive,
+  5 MB/entry, 300 entries, 100 MB total).
+* Run with `python3 -I` (isolated mode), **stdlib only — zero third-party dependencies**.
+* Hard caps: blob size (5 MB), total bytes, commit count, finding count, wall-clock timeout.
+
+## Verified-check coverage
+
+| Tier | Providers with live read-only check |
+|---|---|
+| LLM | OpenRouter, OpenAI, Anthropic, Gemini, Groq, xAI, Cerebras, Fireworks, Mistral, DeepSeek, Together, Cohere, Moonshot, DashScope, Hugging Face, Replicate |
+| Classic | GitHub (PAT/fine-grained/OAuth), GitLab PAT, Slack (token + webhook), Stripe live, SendGrid, Mailgun, Telegram bots, npm, Discord webhook |
+
+Detection-only (no safe read-only check): Perplexity, Zhipu/GLM, AWS (sigv4 STS is on the
+roadmap), PyPI, JWT/private keys/filename rules. These are never claimed alive.
+
+## Rules
+
+`--list-rules` prints the full table. Format rules are compiled into a single alternation pass
+(fast on big blobs); context rules are keyword-gated; an entropy sweep catches generic
+`password/secret/token` assignments. A placeholder denylist (`${VAR}`, `xxxx`, `<your-key>`,
+`example`, `changeme`, …) downgrades template/demo values to low-confidence and skips verification.
+
+## Responsible use
+
+Use only against repositories you are authorized to audit (your org, an engagement's scope, or a
+bug-bounty program that covers it). If you find someone's live key: report it to the owner/program
+for revocation — **never use it**, even read-only beyond the whoami check. Dead keys are not
+findings; say so explicitly. UNVERIFIED is not ALIVE — no claims without the control contrast.

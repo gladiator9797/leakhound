@@ -1,0 +1,6 @@
+# scan outputs & hostile clones never enter this repo
+leakhound-out/
+leakhound-work/
+__pycache__/
+*.pyc
+.DS_Store
