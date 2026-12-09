@@ -164,7 +164,7 @@ def main():
             decay[yr]["alive"] += 1
         elif e["verdict"] == "DEAD":
             decay[yr]["dead"] += 1
-    decay_analysis = {yr: {"dead": v["dead"], "alive": v["alive"],
+    decay_analysis = {("unknown-date" if yr == "?" else yr): {"dead": v["dead"], "alive": v["alive"],
                            "dead_rate_pct": round(100.0 * v["dead"] / (v["dead"] + v["alive"]), 1)}
                       for yr, v in sorted(decay.items()) if v["dead"] + v["alive"] > 0}
 

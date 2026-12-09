@@ -67,7 +67,7 @@ A hit is only **reportable if proven live**. Verification is strictly:
 
 | Tier | Providers with live read-only check |
 |---|---|
-| LLM | OpenRouter, OpenAI, Anthropic, Gemini, Groq, xAI, Cerebras, Fireworks, Mistral, DeepSeek, Together, Cohere, Moonshot, DashScope, Hugging Face, Replicate |
+| LLM | OpenRouter, OpenAI, Anthropic, Gemini, Groq, xAI, Cerebras, Fireworks, Mistral, DeepSeek, Together, Cohere, Moonshot/Kimi, DashScope/Qwen, Zhipu/GLM, StepFun, SiliconFlow, 01.AI, Hugging Face, Replicate |
 | Classic | GitHub (PAT/fine-grained/OAuth), GitLab PAT, Slack (token + webhook), Stripe live, SendGrid, Mailgun, Telegram bots, npm, Discord webhook |
 
 Detection-only (no safe read-only check): Perplexity, Zhipu/GLM, AWS (sigv4 STS is on the
@@ -94,7 +94,7 @@ Every run writes `leakhound.sarif` (SARIF 2.1.0) — drop-in for GitHub code sca
 **Use as a GitHub Action** (any repo):
 
 ```yaml
-- uses: gladiator9797/leakhound@v1.0.0
+- uses: gladiator9797/leakhound@v1.1.1
   with:
     verify: 'true'        # read-only liveness check + bogus-value control
     upload-sarif: 'true'

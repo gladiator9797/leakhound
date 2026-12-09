@@ -49,7 +49,7 @@ import urllib.request
 import zipfile
 from datetime import datetime, timezone
 
-TOOL_VERSION = "1.0.0"
+TOOL_VERSION = "1.1.1"
 UA = f"leakhound/{TOOL_VERSION} (authorized security research; read-only)"
 
 SEV_ORDER = {"CRIT": 4, "HIGH": 3, "MED": 2, "LOW": 1}
@@ -1193,7 +1193,7 @@ def selftest(opts) -> int:
         f'FIREWORKS_KEY = "fw_{alnum(24)}"\n'))
     (open(f"{src}/tokens.txt", "w").write(
         f"hf_{alnum(34)}\nr8_{alnum(36)}\npplx-{alnum(40)}\n"
-        f"TOGETHER_KEY={hexs(64)}\nCOHERE_KEY={alnum(40)}\n"))
+        f"TOGETHER_API_KEY={hexs(64)}\nCOHERE_KEY={alnum(40)}\n"))
     (open(f"{src}/aws.config", "w").write(
         f"[default]\naws_access_key_id = AKIA{upper(16)}\n"
         f"aws_secret_access_key = {b64(40)}\n"))
