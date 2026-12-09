@@ -903,6 +903,51 @@ RULE_VERIFIED = {}
 def md_escape(s: str) -> str:
     return s.replace("|", "\\|").replace("\n", " ")[:220]
 
+_SEV_SARIF_LEVEL = {"CRIT": "error", "HIGH": "error", "MED": "warning", "LOW": "note"}
+
+def write_sarif(out_dir, findings):
+    """SARIF 2.1.0 for GitHub code scanning / any SARIF consumer (CI-friendly)."""
+    rules, results, rule_idx = [], [], {}
+    for f in findings:
+        rid = f["rule"]
+        if rid not in rule_idx:
+            rule_idx[rid] = len(rules)
+            rules.append({
+                "id": f"leakhound/{rid}",
+                "name": f["provider"],
+                "shortDescription": {"text": f"{f['provider']} credential pattern ({rid})"},
+                "fullDescription": {"text": (f"Potential {f['provider']} credential in repository content. "
+                                             "Verify liveness read-only; rotate and disclose responsibly.")},
+                "defaultConfiguration": {"level": _SEV_SARIF_LEVEL.get(f["severity"], "note")},
+                "properties": {"tags": ["security", "secrets", f["tier"],
+                                        f["provider"].lower().replace(" ", "-")]},
+            })
+        verdict = ((f.get("verified") or {}).get("verdict")) or "NOT_CHECKED"
+        level = {"ALIVE_WITH_BALANCE": "error", "ALIVE_ZERO_BALANCE": "warning",
+                 "ALIVE": "warning"}.get(verdict, "note")
+        results.append({
+            "ruleId": f"leakhound/{rid}",
+            "level": level,
+            "message": {"text": f"{f['provider']} candidate ({rid}); verdict={verdict}; {f['value_masked']}"},
+            "locations": [{"physicalLocation": {"artifactLocation": {"uri": f["file"].lstrip("./")},
+                                                 "region": {"startLine": max(1, int(f["line"] or 1))}}}],
+            "partialFingerprints": {"leakhoundLocation/v1":
+                                    hashlib.sha256(f"{f['file']}:{f['line']}:{f['value']}".encode()).hexdigest()[:32]},
+            "properties": {"severity": f["severity"], "confidence": f["confidence"],
+                           "verdict": verdict, "tier": f["tier"]},
+        })
+    sarif = {
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [{"tool": {"driver": {"name": "leakhound", "version": TOOL_VERSION,
+                                      "informationUri": "https://github.com/gladiator9797/leakhound",
+                                      "rules": rules}},
+                  "results": results}],
+    }
+    with open(os.path.join(out_dir, "leakhound.sarif"), "w", encoding="utf-8") as fh:
+        json.dump(sarif, fh, indent=2, ensure_ascii=False)
+    return len(results)
+
 def write_reports(out_dir, target, result, redact):
     findings = result["findings"]
     stats = result["stats"]
@@ -998,6 +1043,10 @@ def write_reports(out_dir, target, result, redact):
           ""]
     with open(os.path.join(out_dir, "report.md"), "w", encoding="utf-8") as f:
         f.write("\n".join(L))
+    try:
+        write_sarif(out_dir, findings)
+    except Exception as e:
+        print(f"[leakhound][warn] SARIF write failed: {e}", file=sys.stderr)
     return len(alive)
 
 # ---------------------------------------------------------------------------

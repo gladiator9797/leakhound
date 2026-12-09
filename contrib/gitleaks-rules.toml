@@ -1,0 +1,97 @@
+# Proposed upstream contribution for gitleaks/gitleaks
+# ---------------------------------------------------
+# LLM provider API keys that are under-covered upstream, proposed from a
+# measurement study (leakhound, 2026-12): 0.0% live rate for GitHub
+# secret-scanning partner providers (OpenAI/Anthropic/Google — auto-revoked)
+# vs 3.47% live rate for non-partner providers (these rules' targets).
+# Open as PR(s) against gitleaks/gitleaks `config/gitleaks.toml` — split into
+# 2-3 PRs (format rules first, keyword-context rules second) for easier review.
+
+[[rules]]
+id = "openrouter-api-key"
+description = "OpenRouter API key (incl. provisioned virtual key)"
+regex = '''\bsk-or-(?:v1|vk1)-[0-9a-f]{64}\b'''
+keywords = ["sk-or-v1", "sk-or-vk1"]
+tags = ["llm", "openrouter"]
+
+[[rules]]
+id = "zhipu-glm-api-key"
+description = "Zhipu GLM API key (id.secret pair)"
+regex = '''\b([0-9a-f]{32}\.[A-Za-z0-9]{16})\b'''
+secretGroup = 1
+keywords = ["zhipu", "bigmodel", "chatglm", "glm"]
+tags = ["llm", "zhipu"]
+
+[[rules]]
+id = "cerebras-api-key"
+description = "Cerebras API key"
+regex = '''\bcsk-[a-z0-9]{40,60}\b'''
+keywords = ["csk-"]
+tags = ["llm", "cerebras"]
+
+[[rules]]
+id = "fireworks-api-key"
+description = "Fireworks AI API key"
+regex = '''\bfw_[A-Za-z0-9]{16,64}\b'''
+keywords = ["fw_"]
+tags = ["llm", "fireworks"]
+
+[[rules]]
+id = "xai-api-key"
+description = "xAI (Grok) API key"
+regex = '''\bxai-[A-Za-z0-9]{10,}\b'''
+keywords = ["xai-"]
+tags = ["llm", "xai"]
+
+[[rules]]
+id = "tencent-cloud-secret-id"
+description = "Tencent Cloud SecretId"
+regex = '''\bAKID[A-Za-z0-9]{13,40}\b'''
+keywords = ["AKID"]
+tags = ["cloud", "tencent"]
+
+[[rules]]
+id = "anyscale-endpoint-secret"
+description = "Anyscale endpoint secret"
+regex = '''\besecret_[A-Za-z0-9_\-]{16,}\b'''
+keywords = ["esecret_"]
+tags = ["llm", "anyscale"]
+
+[[rules]]
+id = "perplexity-api-key"
+description = "Perplexity API key"
+regex = '''\bpplx-[A-Za-z0-9]{30,60}\b'''
+keywords = ["pplx-"]
+tags = ["llm", "perplexity"]
+
+[[rules]]
+id = "deepseek-api-key"
+description = "DeepSeek API key (32 hex after sk-, keyword-gated)"
+regex = '''\b(sk-[a-f0-9]{32})\b'''
+secretGroup = 1
+keywords = ["deepseek"]
+tags = ["llm", "deepseek"]
+
+[[rules]]
+id = "moonshot-api-key"
+description = "Moonshot (Kimi) API key (keyword-gated)"
+regex = '''\b(sk-[A-Za-z0-9]{28,48})\b'''
+secretGroup = 1
+keywords = ["moonshot", "kimi"]
+tags = ["llm", "moonshot"]
+
+[[rules]]
+id = "dashscope-api-key"
+description = "Alibaba DashScope/Qwen API key (keyword-gated)"
+regex = '''\b(sk-[a-zA-Z0-9]{32})\b'''
+secretGroup = 1
+keywords = ["dashscope", "qwen"]
+tags = ["llm", "dashscope"]
+
+[[rules]]
+id = "together-api-key"
+description = "Together AI API key (keyword-gated)"
+regex = '''\b([0-9a-f]{64})\b'''
+secretGroup = 1
+keywords = ["together"]
+tags = ["llm", "together"]

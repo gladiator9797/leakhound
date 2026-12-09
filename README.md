@@ -87,6 +87,39 @@ bug-bounty program that covers it). If you find someone's live key: report it to
 for revocation — **never use it**, even read-only beyond the whoami check. Dead keys are not
 findings; say so explicitly. UNVERIFIED is not ALIVE — no claims without the control contrast.
 
+## CI/CD integration
+
+Every run writes `leakhound.sarif` (SARIF 2.1.0) — drop-in for GitHub code scanning.
+
+**Use as a GitHub Action** (any repo):
+
+```yaml
+- uses: gladiator9797/leakhound@v1.0.0
+  with:
+    verify: 'true'        # read-only liveness check + bogus-value control
+    upload-sarif: 'true'
+```
+
+The action scans the checked-out repo with full history, fails the job only on
+verified-live credentials, uploads `leakhound.sarif` to code scanning, and attaches
+the full report as a workflow artifact. This repo dogfoods itself via
+`.github/workflows/self-scan.yml` (push/PR/weekly cron).
+
+Exit codes: `1` = verified-ALIVE findings present (fail the build), `0` = clean,
+`2` = error. With `--no-verify`, findings are reported but never fail the build.
+
+## Upstream contributions
+
+`contrib/gitleaks-rules.toml` holds proposed rules for [gitleaks/gitleaks](https://github.com/gitleaks/gitleaks)
+covering LLM providers under-covered upstream (OpenRouter incl. provisioned keys,
+Zhipu/GLM, Moonshot/Kimi, DashScope/Qwen, DeepSeek, Together, Cerebras, Fireworks,
+xAI, Perplexity, Tencent Cloud, Anyscale). Rule set is measure-backed: our study
+measured a 0.0% live rate for GitHub partner-program providers vs 3.47% for
+non-partner providers — the gap these rules close. Same rules are candidates for
+[semgrep-rules](https://github.com/semgrep/semgrep-rules) (Secrets ruleset) and
+[nuclei-templates](https://github.com/projectdiscovery/nuclei-templates) (credential
+detection templates) — open PRs against those repos to contribute upstream.
+
 ## Research sweeps (`sweep.py`)
 
 For authorized prevalence studies (e.g. approved academic research on public-code secret sprawl,
