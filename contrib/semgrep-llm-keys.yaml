@@ -1,120 +1,140 @@
 # Proposed upstream contribution for semgrep/semgrep-rules (Secrets ruleset)
 # -------------------------------------------------------------------------
-# LLM provider API keys under-covered upstream, proposed from a measurement
-# study (leakhound, 2026-12): 0.0% live rate for GitHub partner-program
-# providers vs 3.47% for non-partner providers. Open as a PR adding these to
-# the `secrets` directory; semgrep will CI-validate each rule's syntax.
-# NOTE: keyword-context rules (deepseek/moonshot/dashscope/together) mirror
-# the `pattern-regex` + comment constraint form; tighten as reviewers prefer.
+# LLM provider API key formats proposed from a measurement study (leakhound,
+# 2026-12): keys of GitHub secret-scanning partner providers showed a 0% live
+# rate (0/721 verified) against 7.1% (5/70) for non-partner providers.
+# Coverage checked 2026-12-09 with GitHub code search over semgrep/semgrep-rules:
+# no rule matches these shapes (`bigmodel` and `fireworks` lookups were
+# rate-limited — recheck those two before opening a PR). Perplexity is omitted
+# (gitleaks already ships it).
+#
+# semgrep has no keyword prefilter, so the keyword-context shapes are gated by
+# anchoring on the key's variable name instead of on a bare `sk-…` body: a bare
+# `sk-[A-Za-z0-9]{28,48}` also matches legacy OpenAI keys. Tests:
+#   python3 -I contrib/testdata/check_rules.py
+# (the synthetic fixture is generated at run time and never committed — push
+# protection blocks key-shaped strings even when they are placeholders)
 
 rules:
   - id: openrouter-api-key
+    languages: [generic]
+    severity: ERROR
     message: OpenRouter API key detected (incl. provisioned virtual key)
     pattern-regex: \bsk-or-(?:v1|vk1)-[0-9a-f]{64}\b
-    languages: [generic]
-    severity: ERROR
     metadata:
       category: security
-      technology: [openrouter]
-      references: ["https://openrouter.ai/docs"]
+      cwe:
+        - "CWE-798: Use of Hard-coded Credentials"
+      technology: [llm, openrouter]
+      references:
+        - https://openrouter.ai/docs
 
   - id: zhipu-glm-api-key
-    message: Zhipu GLM API key detected (id.secret pair)
-    pattern-regex: \b[0-9a-f]{32}\.[A-Za-z0-9]{16}\b
     languages: [generic]
-    severity: WARNING
+    severity: ERROR
+    message: Zhipu GLM API key detected (id.secret pair)
+    pattern-regex: (?i)\bZHIPU(?:AI)?[_-]?API[_-]?KEY["'\s:=]{1,6}[0-9a-f]{32}\.[A-Za-z0-9]{16}\b
     metadata:
       category: security
-      technology: [zhipu]
-      # constrain manually with pattern-inside near zhipu/bigmodel identifiers
+      cwe:
+        - "CWE-798: Use of Hard-coded Credentials"
+      technology: [llm, zhipu]
 
   - id: cerebras-api-key
+    languages: [generic]
+    severity: ERROR
     message: Cerebras API key detected
     pattern-regex: \bcsk-[a-z0-9]{40,60}\b
-    languages: [generic]
-    severity: ERROR
     metadata:
       category: security
-      technology: [cerebras]
+      cwe:
+        - "CWE-798: Use of Hard-coded Credentials"
+      technology: [llm, cerebras]
 
   - id: fireworks-api-key
+    languages: [generic]
+    severity: ERROR
     message: Fireworks AI API key detected
     pattern-regex: \bfw_[A-Za-z0-9]{16,64}\b
-    languages: [generic]
-    severity: ERROR
     metadata:
       category: security
-      technology: [fireworks]
+      cwe:
+        - "CWE-798: Use of Hard-coded Credentials"
+      technology: [llm, fireworks]
 
   - id: xai-api-key
+    languages: [generic]
+    severity: ERROR
     message: xAI (Grok) API key detected
     pattern-regex: \bxai-[A-Za-z0-9]{10,}\b
-    languages: [generic]
-    severity: ERROR
     metadata:
       category: security
-      technology: [xai]
+      cwe:
+        - "CWE-798: Use of Hard-coded Credentials"
+      technology: [llm, xai]
 
   - id: tencent-cloud-secret-id
+    languages: [generic]
+    severity: WARNING
     message: Tencent Cloud SecretId detected
     pattern-regex: \bAKID[A-Za-z0-9]{13,40}\b
-    languages: [generic]
-    severity: WARNING
     metadata:
       category: security
-      technology: [tencent]
+      cwe:
+        - "CWE-798: Use of Hard-coded Credentials"
+      technology: [cloud, tencent]
 
   - id: anyscale-endpoint-secret
+    languages: [generic]
+    severity: ERROR
     message: Anyscale endpoint secret detected
     pattern-regex: \besecret_[A-Za-z0-9_\-]{16,}\b
-    languages: [generic]
-    severity: ERROR
     metadata:
       category: security
-      technology: [anyscale]
-
-  - id: perplexity-api-key
-    message: Perplexity API key detected
-    pattern-regex: \bpplx-[A-Za-z0-9]{30,60}\b
-    languages: [generic]
-    severity: ERROR
-    metadata:
-      category: security
-      technology: [perplexity]
+      cwe:
+        - "CWE-798: Use of Hard-coded Credentials"
+      technology: [llm, anyscale]
 
   - id: deepseek-api-key
-    message: DeepSeek API key detected
-    pattern-regex: \bsk-[a-f0-9]{32}\b
-    languages: [generic]
-    severity: WARNING
-    metadata:
-      category: security
-      technology: [deepseek]
-      # keyword-gate manually (deepseek nearby) to avoid hex-string collisions
-
-  - id: moonshot-kimi-api-key
-    message: Moonshot (Kimi) API key detected
-    pattern-regex: \bsk-[A-Za-z0-9]{28,48}\b
-    languages: [generic]
-    severity: WARNING
-    metadata:
-      category: security
-      technology: [moonshot]
-
-  - id: dashscope-qwen-api-key
-    message: Alibaba DashScope/Qwen API key detected
-    pattern-regex: \bsk-[a-zA-Z0-9]{32}\b
-    languages: [generic]
-    severity: WARNING
-    metadata:
-      category: security
-      technology: [dashscope, qwen]
-
-  - id: together-api-key
-    message: Together AI API key detected
-    pattern-regex: (?i)TOGETHER[_-]?API[_-]?KEY["'\s:=]{1,6}[0-9a-f]{64}
     languages: [generic]
     severity: ERROR
+    message: DeepSeek API key detected
+    pattern-regex: (?i)\bDEEPSEEK[_-]?API[_-]?KEY["'\s:=]{1,6}sk-[a-f0-9]{32}\b
     metadata:
       category: security
-      technology: [together]
+      cwe:
+        - "CWE-798: Use of Hard-coded Credentials"
+      technology: [llm, deepseek]
+
+  - id: moonshot-api-key
+    languages: [generic]
+    severity: WARNING
+    message: Moonshot (Kimi) API key detected
+    pattern-regex: (?i)\b(?:MOONSHOT|KIMI)[A-Z0-9_]*KEY["'\s:=]{1,6}sk-[A-Za-z0-9]{28,48}\b
+    metadata:
+      category: security
+      cwe:
+        - "CWE-798: Use of Hard-coded Credentials"
+      technology: [llm, moonshot]
+
+  - id: dashscope-api-key
+    languages: [generic]
+    severity: ERROR
+    message: Alibaba DashScope/Qwen API key detected
+    pattern-regex: (?i)\bDASHSCOPE[_-]?API[_-]?KEY["'\s:=]{1,6}sk-[a-zA-Z0-9]{32}\b
+    metadata:
+      category: security
+      cwe:
+        - "CWE-798: Use of Hard-coded Credentials"
+      technology: [llm, dashscope, qwen]
+
+  - id: together-api-key
+    languages: [generic]
+    severity: ERROR
+    message: Together AI API key detected (key-name anchored)
+    pattern-regex: (?i)\bTOGETHER[_-]?API[_-]?KEY["'\s:=]{1,6}[0-9a-f]{64}\b
+    metadata:
+      category: security
+      cwe:
+        - "CWE-798: Use of Hard-coded Credentials"
+      technology: [llm, together]

@@ -1,9 +1,17 @@
 # Proposed upstream contribution for projectdiscovery/nuclei-templates
 # -------------------------------------------------------------------
-# File-based credential-extraction templates for LLM provider API keys
-# under-covered upstream (measure-backed: leakhound 2026-12 study —
-# non-partner providers 3.47% live rate vs 0.0% partner rate).
-# Place under: file/keys/ — open as PR; nuclei will validate YAML + regexes.
+# File-based credential-extraction template for LLM provider API key shapes
+# proposed from a measurement study (leakhound, 2026-12): keys of GitHub
+# secret-scanning partner providers showed a 0% live rate (0/721 verified)
+# against 7.1% (5/70) for non-partner providers.
+# Coverage checked against nuclei-templates v10.5.4 (2026-12-09):
+# file/keys/openrouter-key.yaml already covers OpenRouter, so it is omitted;
+# the ten shapes below have no file template upstream. file/keys/ holds one
+# template per provider, so this may be better split per provider in the PR.
+#
+# Extractors only report the matched shape; they do not verify liveness.
+# Run:     nuclei -t contrib/nuclei-llm-provider-keys.yaml -file -l files.txt
+# Check:   python3 -I contrib/testdata/check_rules.py --nuclei
 
 id: llm-provider-api-keys
 
@@ -12,9 +20,9 @@ info:
   author: gladiator9797
   severity: high
   description: |
-    Detects hardcoded API keys for LLM providers that lack automated
-    revocation pipelines. Verified-live samples of these shapes were found
-    in a 2026 multi-surface prevalence study.
+    Detects hardcoded API keys for LLM providers. Verified-live samples of
+    the DeepSeek, Moonshot/Kimi and DashScope/Qwen shapes were found in a
+    2026 multi-surface measurement of public repositories.
   tags: file, keys, llm, exposure
 
 file:
@@ -23,9 +31,9 @@ file:
 
     extractors:
       - type: regex
-        name: openrouter-api-key
+        name: zhipu-glm-api-key
         regex:
-          - '\bsk-or-(?:v1|vk1)-[0-9a-f]{64}\b'
+          - '(?i)\bZHIPU(?:AI)?[_-]?API[_-]?KEY["''\s:=]{1,6}[0-9a-f]{32}\.[A-Za-z0-9]{16}\b'
 
       - type: regex
         name: cerebras-api-key
@@ -43,11 +51,6 @@ file:
           - '\bxai-[A-Za-z0-9]{10,}\b'
 
       - type: regex
-        name: perplexity-api-key
-        regex:
-          - '\bpplx-[A-Za-z0-9]{30,60}\b'
-
-      - type: regex
         name: tencent-cloud-secret-id
         regex:
           - '\bAKID[A-Za-z0-9]{13,40}\b'
@@ -58,6 +61,21 @@ file:
           - '\besecret_[A-Za-z0-9_\-]{16,}\b'
 
       - type: regex
+        name: deepseek-api-key
+        regex:
+          - '(?i)\bDEEPSEEK[_-]?API[_-]?KEY["''\s:=]{1,6}sk-[a-f0-9]{32}\b'
+
+      - type: regex
+        name: moonshot-api-key
+        regex:
+          - '(?i)\b(?:MOONSHOT|KIMI)[A-Z0-9_]*KEY["''\s:=]{1,6}sk-[A-Za-z0-9]{28,48}\b'
+
+      - type: regex
+        name: dashscope-api-key
+        regex:
+          - '(?i)\bDASHSCOPE[_-]?API[_-]?KEY["''\s:=]{1,6}sk-[a-zA-Z0-9]{32}\b'
+
+      - type: regex
         name: together-api-key
         regex:
-          - '(?i)TOGETHER[_-]?API[_-]?KEY["''\s:=]{1,6}[0-9a-f]{64}'
+          - '(?i)\bTOGETHER[_-]?API[_-]?KEY["''\s:=]{1,6}[0-9a-f]{64}\b'
