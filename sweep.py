@@ -306,6 +306,52 @@ def harvest_recent(out_dir: Path, pages=3, since="2026-11-20") -> list[str]:
     print(f"[sweep] recent-repo pool: {len(names)} (created>{since})", flush=True)
     return names
 
+def harvest_npm(out_dir: Path, per_keyword=8, cap_mb=20) -> list[str]:
+    """npm packages are a real leak surface (vault skill): download latest tarballs of
+    keyword-matched packages and scan them — keys ship inside published packages."""
+    import urllib.parse
+    import urllib.request
+    KW = ["openai", "gpt-bot", "claude-api", "zhipuai", "qwen", "moonshot-kimi",
+          "deepseek", "llm-agent", "ai-agent-cli", "chatgpt-wrapper"]
+    ndir = out_dir / "npm"
+    ndir.mkdir(parents=True, exist_ok=True)
+    files, seen = [], set()
+    for kw in KW:
+        try:
+            url = "https://registry.npmjs.org/-/v1/search?text=" + urllib.parse.quote(kw) + f"&size={per_keyword}"
+            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "leakhound-sweep/1.0"}), timeout=30) as r:
+                d = json.loads(r.read().decode())
+        except Exception as e:
+            print(f"[sweep] npm search {kw!r}: {e}", flush=True)
+            continue
+        for obj in d.get("objects", []):
+            pkg = obj.get("package") or {}
+            name = pkg.get("name")
+            if not name or name in seen:
+                continue
+            seen.add(name)
+            try:
+                pk = json.loads(urllib.request.urlopen(urllib.request.Request(
+                    f"https://registry.npmjs.org/{urllib.parse.quote(name)}",
+                    headers={"User-Agent": "leakhound-sweep/1.0"}), timeout=30).read().decode())
+                latest = (pk.get("dist-tags") or {}).get("latest", "")
+                tb = ((pk.get("versions") or {}).get(latest) or {}).get("dist", {}).get("tarball")
+            except Exception:
+                tb = None
+            if not tb:
+                continue
+            dest = ndir / (name.replace("/", "--").replace("@", "") + ".tgz")
+            if not dest.exists():
+                subprocess.run(["curl", "-sL", "--max-filesize", str(cap_mb * 1024 * 1024),
+                                "-o", str(dest), tb], timeout=180,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if dest.exists() and dest.stat().st_size > 256:
+                files.append(str(dest))
+        print(f"[sweep] npm kw {kw!r}: total tarballs {len(files)}", flush=True)
+        time.sleep(1.0)
+    (out_dir / "npm_files.txt").write_text("\n".join(files))
+    return files
+
 def repo_meta_graphql(names: list[str]) -> dict[str, dict]:
     """Batched metadata via GraphQL aliases — 80 repos/request instead of 600 REST calls
     (REST secondary rate limits trigger around sustained ~5 rps and cascade-fail)."""
@@ -469,8 +515,8 @@ def main():
                     help="deep dive: also fetch GitHub PR head refs (refs/pull/*) per repo")
     ap.add_argument("--also-wiki", action="store_true",
                     help="deep dive: also scan each repo's <repo>.wiki.git")
-    ap.add_argument("--surface", choices=["code", "gists", "artifacts", "issues", "recent"], default="code",
-                    help="gists | artifacts (release+actions) | issues (bodies) | recent (unbiased baseline)")
+    ap.add_argument("--surface", choices=["code", "gists", "artifacts", "issues", "recent", "npm"], default="code",
+                    help="gists | artifacts (release+actions+logs) | issues (bodies) | recent (unbiased baseline) | npm (tarballs)")
     ap.add_argument("--gist-pages", type=int, default=3)
     ap.add_argument("--artifacts-repos", help="repos file to mine for release assets + Actions artifacts")
     ap.add_argument("--recent-since", default="2026-11-20", help="baseline sample: repos created after this date")
@@ -504,6 +550,9 @@ def main():
         pick = rng.sample(pool, min(len(pool), args.sample))
         seed_note = f"recent_pool={len(pool)}"
         (out_dir / "repos.txt").write_text("\n".join(pick))
+    elif args.surface == "npm":
+        pick = harvest_npm(out_dir, per_keyword=8)
+        seed_note = f"npm_tarballs={len(pick)}"
     elif args.pool_file:
         pool = [l.strip() for l in open(args.pool_file) if l.strip() and not l.startswith("#")]
         print(f"[sweep] pool reused from {args.pool_file}: {len(pool)} repos", flush=True)

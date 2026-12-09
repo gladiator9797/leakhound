@@ -30,6 +30,7 @@ import argparse
 import base64
 import bisect
 import hashlib
+import hmac
 import io
 import json
 import math
@@ -39,6 +40,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import urllib.error
@@ -211,6 +213,7 @@ FILE_RULES = [
 ]
 
 ARCHIVE_EXTS = {".zip", ".jar", ".apk", ".ipa", ".aar", ".war", ".whl", ".nupkg"}
+TAR_EXTS = {".tgz", ".tar.gz", ".tar"}
 ARCHIVE_MAX_FILE = 50 * 1024 * 1024
 ARCHIVE_MAX_ENTRIES = 300
 ARCHIVE_MAX_ENTRY = 5 * 1024 * 1024
@@ -587,6 +590,25 @@ class Scanner:
                 return
             except Exception:
                 pass  # corrupt/encrypted archive — fall through to plain scan
+        elif ext in TAR_EXTS and len(data) <= ARCHIVE_MAX_FILE:
+            try:  # npm tarballs / release tarballs — same in-memory discipline
+                with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as tf:
+                    total = 0
+                    for m in tf.getmembers()[:ARCHIVE_MAX_ENTRIES]:
+                        if total > ARCHIVE_MAX_TOTAL:
+                            break
+                        if not m.isfile() or m.size > ARCHIVE_MAX_ENTRY:
+                            continue
+                        fh = tf.extractfile(m)
+                        if fh is None:
+                            continue
+                        inner = fh.read()
+                        total += len(inner)
+                        self.stats["archive_entries"] += 1
+                        self.scan_blob_inner(f"{path}!{m.name}", inner, blob_sha)
+                return
+            except Exception:
+                pass
         self.scan_blob_inner(path, data, blob_sha)
 
     def scan_blob_inner(self, path: str, data: bytes, blob_sha):
@@ -789,15 +811,84 @@ def verify_key(rule_id, verify_id, value, delay):
         return {"verdict": "UNVERIFIED", "detail": f"positive ({st}) but control inconclusive ({stn})", "status": st}
     return {"verdict": "UNVERIFIED", "detail": f"unexpected status {st}: {_body(body)}", "status": st}
 
+def _aws_sts(access_key: str, secret_key: str):
+    """Read-only STS GetCallerIdentity via SigV4, stdlib only. 200 = pair valid."""
+    host, region, service = "sts.amazonaws.com", "us-east-1", "sts"
+    amz_date = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    datestamp = amz_date[:8]
+    body = "Action=GetCallerIdentity&Version=2011-06-15"
+    payload_hash = "UNSIGNED-PAYLOAD"
+    canonical_headers = (f"content-type:application/x-www-form-urlencoded\nhost:{host}\n"
+                         f"x-amz-content-sha256:{payload_hash}\nx-amz-date:{amz_date}\n")
+    signed_headers = "content-type;host;x-amz-content-sha256;x-amz-date"
+    canonical_request = f"POST\n/\n\n{canonical_headers}\n{signed_headers}\n{payload_hash}"
+    scope = f"{datestamp}/{region}/{service}/aws4_request"
+    string_to_sign = (f"AWS4-HMAC-SHA256\n{amz_date}\n{scope}\n"
+                      f"{hashlib.sha256(canonical_request.encode()).hexdigest()}")
+    def _h(key, msg):
+        return hmac.new(key, msg.encode(), hashlib.sha256).digest()
+    k = _h(_h(_h(_h(("AWS4" + secret_key).encode(), datestamp), region), service), "aws4_request")
+    sig = hmac.new(k, string_to_sign.encode(), hashlib.sha256).hexdigest()
+    headers = {"Authorization": (f"AWS4-HMAC-SHA256 Credential={access_key}/{scope}, "
+                                 f"SignedHeaders={signed_headers}, Signature={sig}"),
+               "x-amz-date": amz_date, "x-amz-content-sha256": payload_hash,
+               "Content-Type": "application/x-www-form-urlencoded"}
+    return http("https://sts.amazonaws.com/", method="POST", headers=headers, data=body.encode())
+
+def verify_aws(access_key: str, secret, delay: float) -> dict:
+    if not secret:
+        return {"verdict": "NOT_CHECKED",
+                "detail": "no paired aws_secret_key in same file (±8 lines) — ID alone cannot authenticate",
+                "status": None}
+    st, body = _aws_sts(access_key, secret)
+    if st == 0:
+        return {"verdict": "UNVERIFIED", "detail": "network error", "status": None}
+    if st in (429, 450):
+        time.sleep(3)
+        st, body = _aws_sts(access_key, secret)
+    b = body.decode(errors="replace")
+    if 200 <= st < 300:
+        time.sleep(delay)
+        stn, _ = _aws_sts(mutate(access_key), mutate(secret))
+        if stn in (400, 401, 403):
+            return {"verdict": "ALIVE",
+                    "detail": f"GetCallerIdentity accepted ({st}) + mutated control rejected ({stn})",
+                    "status": st}
+        return {"verdict": "UNVERIFIED", "detail": f"accepted ({st}) but control inconclusive ({stn})", "status": st}
+    if st in (400, 401, 403):
+        if "InvalidClientTokenId" in b:
+            return {"verdict": "DEAD", "detail": f"STS rejected pair ({st}): InvalidClientTokenId", "status": st}
+        if "SignatureDoesNotMatch" in b:
+            return {"verdict": "UNVERIFIED",
+                    "detail": "access key recognized but signature mismatch (secret likely rotated) — not usable",
+                    "status": st}
+        if "Throttling" in b:
+            return {"verdict": "UNVERIFIED", "detail": "STS throttled", "status": st}
+    return {"verdict": "UNVERIFIED", "detail": f"unexpected STS status {st}: {b[:140]}", "status": st}
+
 def run_verification(findings, delay, cap=60):
+    # AWS pairing: AKIA id + 40-char secret in the same file (±8 lines)
+    secrets_by_file = {}
+    for f in findings:
+        if f["rule"] == "aws_secret_key":
+            secrets_by_file.setdefault(f["file"], []).append(f)
+    for f in findings:
+        if f["rule"] == "aws_access_key_id":
+            f["_aws_secret"] = next((s["value"] for s in secrets_by_file.get(f["file"], [])
+                                     if abs(s["line"] - f["line"]) <= 8), None)
     cands = [f for f in findings
              if not f["allowlisted"] and f["confidence"] in ("FORMAT", "CONTEXT")
-             and RULE_VERIFIED.get(f["rule"])]
+             and (RULE_VERIFIED.get(f["rule"]) or f["rule"] == "aws_access_key_id")]
     cands.sort(key=lambda f: (-SEV_ORDER.get(f["severity"], 0), 0 if f["tier"] == "llm" else 1))
     done = 0
     for f in cands:
         if done >= cap:
             f["verified"] = {"verdict": "NOT_CHECKED", "detail": "verification call cap reached", "status": None}
+            continue
+        if f["rule"] == "aws_access_key_id":
+            secret = f.pop("_aws_secret", None)
+            f["verified"] = verify_aws(f["value"], secret, delay)
+            done += 1
             continue
         f["verified"] = verify_key(f["rule"], RULE_VERIFIED[f["rule"]], f["value"], delay)
         done += 1
