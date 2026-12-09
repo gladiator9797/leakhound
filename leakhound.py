@@ -514,6 +514,8 @@ class Scanner:
                     continue
                 ln = bisect.bisect_right(offsets, m.start())
                 line = lines[ln - 1] if 0 < ln <= len(lines) else ""
+                if "leakhound:ignore" in line:  # inline suppression, like gitleaks:allow
+                    continue
                 self._add(rule_id=rule_id, provider=rule["provider"], tier=rule["tier"],
                           sev=rule["sev"], conf="FORMAT", file=path, line_no=ln,
                           value=m.group(gid), snippet=line.strip(), blob_sha=blob_sha)
@@ -522,6 +524,8 @@ class Scanner:
         nline = len(lines)
         for idx, line in enumerate(lines):
             low = line.lower()
+            if "leakhound:ignore" in line:  # inline suppression
+                continue
             for r in CONTEXT_RULES:
                 if r["kw"] and not all(k in low for k in r["kw"]):
                     continue
@@ -1178,37 +1182,37 @@ def selftest(opts) -> int:
     os.makedirs(src)
     def g(*a): run_git(a, cwd=src)
 
-    (open(f"{src}/.env", "w").write(
+    (open(f"{src}/.env", "w").write(  # leakhound:ignore (selftest fixture — synthetic, not a real secret)
         f"OPENROUTER_API_KEY=sk-or-v1-{hexs(64)}\n"
         f"DEEPSEEK_KEY=sk-{hexs(32)}\n"
         f"DATABASE_URL=postgres://appuser:{alnum(14)}@db.internal.corp:5432/prod\n"
         f"MISTRAL_API_KEY={alnum(32)}\n"))
-    (open(f"{src}/config.py", "w").write(
+    (open(f"{src}/config.py", "w").write(  # leakhound:ignore (selftest fixture — synthetic, not a real secret)
         f'OPENAI_API_KEY = "sk-proj-{alnum(43)}"\n'
         f'ANTHROPIC_KEY = "sk-ant-api03-{alnum(60)}"\n'
         f'GEMINI_KEY = "AIzaSy{alnum(33)}"\n'
-        f'GROQ_KEY = "gsk_{alnum(40)}"\n'
+        f'GROQ_KEY = "gsk_{alnum(40)}"\n'  # leakhound:ignore (selftest fixture — synthetic, not a real secret)
         f'XAI_KEY = "xai-{alnum(30)}"\n'
         f'CEREBRAS_KEY = "csk-{alnum(44).lower()}"\n'
         f'FIREWORKS_KEY = "fw_{alnum(24)}"\n'))
-    (open(f"{src}/tokens.txt", "w").write(
+    (open(f"{src}/tokens.txt", "w").write(  # leakhound:ignore (selftest fixture — synthetic, not a real secret)
         f"hf_{alnum(34)}\nr8_{alnum(36)}\npplx-{alnum(40)}\n"
         f"TOGETHER_API_KEY={hexs(64)}\nCOHERE_KEY={alnum(40)}\n"))
-    (open(f"{src}/aws.config", "w").write(
+    (open(f"{src}/aws.config", "w").write(  # leakhound:ignore (selftest fixture — synthetic, not a real secret)
         f"[default]\naws_access_key_id = AKIA{upper(16)}\n"
         f"aws_secret_access_key = {b64(40)}\n"))
-    (open(f"{src}/slack_webhook.txt", "w").write(
+    (open(f"{src}/slack_webhook.txt", "w").write(  # leakhound:ignore (selftest fixture — synthetic, not a real secret)
         f"https://hooks.slack.com/services/T0{alnum(7)}/B0{alnum(7)}/{alnum(24)}\n"))
-    (open(f"{src}/id_ed25519", "w").write(
-        "-----BEGIN OPENSSH PRIVATE KEY-----\n" + b64(120) + "\n-----END OPENSSH PRIVATE KEY-----\n"))
-    (open(f"{src}/jwt.txt", "w").write(
+    (open(f"{src}/id_ed25519", "w").write(  # leakhound:ignore (selftest fixture — synthetic, not a real secret)
+        "-----BEGIN OPENSSH PRIVATE KEY-----\n" + b64(120) + "\n-----END OPENSSH PRIVATE KEY-----\n"))  # leakhound:ignore (selftest fixture — synthetic, not a real secret)
+    (open(f"{src}/jwt.txt", "w").write(  # leakhound:ignore (selftest fixture — synthetic, not a real secret)
         f"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ{alnum(18)}.{alnum(30)}\n"))
 
     g("init", "-b", "main")
     g("add", "-A")
     g("-c", "user.name=leakhound-selftest", "-c", "user.email=selftest@localhost",
       "commit", "-q", "-m", "seed with creds")
-    g("rm", "-q", "aws.config", "slack_webhook.txt")
+    g("rm", "-q", "aws.config", "slack_webhook.txt")  # leakhound:ignore (selftest fixture — synthetic, not a real secret)
     g("-c", "user.name=leakhound-selftest", "-c", "user.email=selftest@localhost",
       "commit", "-q", "-m", "remove creds (history-only secrets)")
 
@@ -1224,7 +1228,7 @@ def selftest(opts) -> int:
             "aws_access_key_id", "aws_secret_key", "slack_webhook", "private_key",
             "jwt", "db_uri_creds"]
     missing = [r for r in need if r not in found]
-    deleted_ok = any(f.endswith("aws.config") for f in files) and any(f.endswith("slack_webhook.txt") for f in files)
+    deleted_ok = any(f.endswith("aws.config") for f in files) and any(f.endswith("slack_webhook.txt") for f in files)  # leakhound:ignore (selftest fixture — synthetic, not a real secret)
     alive = [f for f in result["findings"] if f["verified"] and f["verified"]["verdict"] == "ALIVE"]
     dead = [f for f in result["findings"] if f["verified"] and f["verified"]["verdict"] == "DEAD"]
     print(f"[selftest] rules hit: {len(found)}  deleted-file history recovery: {'OK' if deleted_ok else 'FAIL'}")
