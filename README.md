@@ -143,7 +143,7 @@ Every run writes `leakhound.sarif` (SARIF 2.1.0) — drop-in for GitHub code sca
 The action scans the checked-out repo with full history, fails the job only on
 verified-live credentials, uploads `leakhound.sarif` to code scanning, and attaches
 the full report as a workflow artifact. This repo dogfoods itself via
-`.github/workflows/self-scan.yml` (push/PR/weekly cron).
+`.github/workflows/self-scan.yml` (push, pull request and a daily cron).
 
 Exit codes: `1` = verified-ALIVE findings present (fail the build), `0` = clean,
 `2` = error. With `--no-verify`, findings are reported but never fail the build.
