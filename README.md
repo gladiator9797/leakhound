@@ -1,5 +1,7 @@
 # leakhound
 
+[![self-scan](https://github.com/gladiator9797/leakhound/actions/workflows/self-scan.yml/badge.svg)](https://github.com/gladiator9797/leakhound/actions/workflows/self-scan.yml)
+
 Git repo secret-leak scanner with a **primary focus on LLM/AI provider API keys** (OpenRouter,
 OpenAI, Anthropic, Gemini, Groq, xAI, DeepSeek, Mistral, Cerebras, Fireworks, Together, Cohere,
 Hugging Face, Replicate, Perplexity, Moonshot, DashScope/Qwen, Zhipu/GLM …), plus ~50 classic
