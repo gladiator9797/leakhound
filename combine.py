@@ -29,6 +29,7 @@ LANE_OF = {
     "wave10-hf": "hf-datasets", "wave4b-gists": "gists",
     "wave4b-gists-deep": "gists", "wave8b-baseline": "baseline-random",
     "wave8b-baseline-deep": "baseline-random",
+    "wave11-baseline": "baseline-random", "wave11b-baseline": "baseline-random",
 }
 
 VERDICT_RANK = {
