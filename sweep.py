@@ -284,8 +284,9 @@ def harvest_issues(out_dir: Path, per_query=15) -> list[str]:
     return files
 
 def harvest_recent(out_dir: Path, pages=3, since="2026-11-20", page_start=1) -> list[str]:
-    """UNBIASED baseline sample: recently created repos, no code-search bias.
-    This gives the per-repo prevalence number the dissertation needs."""
+    """Unbiased baseline frame: the most recently created non-fork repositories under
+    50 MB, newest first — no code-search bias. They are days to weeks old, so say so
+    next to the per-repository prevalence number."""
     names = []
     for page in range(page_start, page_start + pages):
         d = gh_api_json(["search/repositories", "-f",
