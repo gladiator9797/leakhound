@@ -25,6 +25,9 @@ LANE_OF = {
     "wave3": "history+prs-directed", "wave5-wiki": "wiki",
     "wave6-artifacts": "artifacts+logs", "wave7-issues": "issues",
     "wave8-baseline": "baseline-random", "wave9-npm": "npm",
+    "wave10-hf": "hf-datasets", "wave4b-gists": "gists",
+    "wave4b-gists-deep": "gists", "wave8b-baseline": "baseline-random",
+    "wave8b-baseline-deep": "baseline-random",
 }
 
 VERDICT_RANK = {
@@ -119,6 +122,37 @@ def main():
     for e in keys.values():
         vrank[e["verdict"]] += 1
 
+    # exposure duration (days since first public commit containing the key)
+    now = datetime.now(timezone.utc)
+    for e in alive:
+        try:
+            d0 = datetime.fromisoformat(e["locations"][0]["date"])
+            e["days_public"] = (now - d0).days
+        except Exception:
+            e["days_public"] = None
+
+    # auto-revocation gap: GitHub secret-scanning partner providers vs the rest
+    PARTNER_PROVIDERS = {"OpenAI", "Anthropic", "Google (Gemini)"}
+    pv = defaultdict(Counter)
+    for e in keys.values():
+        pv[e["provider"]][e["verdict"]] += 1
+
+    def _group(group):
+        a = sum(c for p in group for v, c in pv.get(p, {}).items() if str(v).startswith("ALIVE"))
+        d = sum(c for p in group for v, c in pv.get(p, {}).items() if v == "DEAD")
+        return a, d, (round(100.0 * a / (a + d), 2) if a + d else None)
+
+    ga, gd, gr = _group(PARTNER_PROVIDERS)
+    na = sum(c for p, vc in pv.items() if p not in PARTNER_PROVIDERS for v, c in vc.items() if str(v).startswith("ALIVE"))
+    nd = sum(c for p, vc in pv.items() if p not in PARTNER_PROVIDERS for v, c in vc.items() if v == "DEAD")
+    nr = (round(100.0 * na / (na + nd), 2) if na + nd else None)
+    partner_analysis = {
+        "partner_providers": {"alive": ga, "dead": gd, "live_rate_pct": gr},
+        "non_partner_providers": {"alive": na, "dead": nd, "live_rate_pct": nr},
+        "assumption": "partner = GitHub secret-scanning partner program (OpenAI / Anthropic / Google)",
+        "per_provider": {p: dict(vc) for p, vc in sorted(pv.items())},
+    }
+
     out_json = {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "lanes": {l: {"candidate_findings": s["candidates"], "files_with_findings": s["files"],
@@ -127,6 +161,7 @@ def main():
         "distinct_keys": len(keys),
         "verdicts": dict(vrank),
         "alive": alive,
+        "partner_analysis": partner_analysis,
         "baseline": {"repos_scanned": len(baseline["repos"]),
                      "repos_with_llm_candidate": len(baseline["repos_with_llm"]),
                      "candidates": baseline["candidates"]},
@@ -145,13 +180,26 @@ def main():
              for l, s in sorted(lane_stats.items())]
     for row in order:
         L.append("| " + row + " |")
+    L += ["", "## Auto-revocation gap — partner vs non-partner providers", "",
+          f"Assumption: {partner_analysis['assumption']}", "",
+          "| group | ALIVE* | DEAD | live rate |", "|---|---|---|---|",
+          f"| partner-program providers | {ga} | {gd} | {gr}% |",
+          f"| non-partner providers | {na} | {nd} | {nr}% |", "",
+          "Per-provider breakdown (ALIVE* / DEAD / rate, only verified counts):", "",
+          "| provider | ALIVE* | DEAD | live rate |", "|---|---|---|---|"]
+    for p, vc in sorted(pv.items()):
+        a = sum(c for v, c in vc.items() if str(v).startswith("ALIVE"))
+        d = vc.get("DEAD", 0)
+        if a + d == 0:
+            continue
+        L.append(f"| {p} | {a} | {d} | {round(100.0 * a / (a + d), 2)}% |")
     if alive:
         L += ["", "## ALIVE keys (masked — full values in restricted findings.json only)", "",
-              "| provider | key (masked) | verdict | locations |", "|---|---|---|---|"]
+              "| provider | key (masked) | verdict | days public | locations |", "|---|---|---|---|---|"]
         for e in sorted(alive, key=lambda x: VERDICT_RANK.get(x["verdict"], 0), reverse=True):
             locs = "; ".join(f"{l['repo']} `{l['file']}:{l['line']}` ({l['lane']}, {l['date'][:10]})"
                              for l in e["locations"][:4])
-            L.append(f"| {e['provider']} | `{e['mask']}` | {e['verdict']} | {locs} |")
+            L.append(f"| {e['provider']} | `{e['mask']}` | {e['verdict']} | {e.get('days_public', '?')} | {locs} |")
     if baseline["repos"]:
         rate = 100.0 * len(baseline["repos_with_llm"]) / max(1, len(baseline["repos"]))
         L += ["", "## Directed vs baseline (methodology)", "",
