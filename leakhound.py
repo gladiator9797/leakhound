@@ -103,6 +103,9 @@ LLM_RULES = [
     R("novita",          "Novita AI",        "HIGH", "CONTEXT", r"\b(sk_[A-Za-z0-9]{20,60})\b", kw_any=["novita"], tier="llm"),
     R("xfyun_spark",     "iFlytek Spark",    "MED",  "CONTEXT", r"\b([a-fA-F0-9]{32})\b",
       kw_any=["xfyun", "iflytek", "spark_api"], tier="llm"),
+    R("baichuan",        "Baichuan",         "MED",  "CONTEXT", r"\b([A-Za-z0-9]{32})\b", kw_any=["baichuan"], tier="llm"),
+    R("wandb",           "Weights & Biases", "MED",  "CONTEXT", r"\b([a-f0-9]{40})\b", kw_any=["wandb"], tier="llm"),
+    R("litellm_vkey",    "LiteLLM virtual",  "MED",  "CONTEXT", r"\b(sk-[A-Za-z0-9]{20,60})\b", kw_any=["litellm", "llm_router"], tier="llm"),
     R("generic_llm_sk",  "Unknown LLM-compatible", "MED", "CONTEXT", r"\b(sk-[A-Za-z0-9]{30,60})\b",
       kw_any=["llm", "model", "chat", "completions", "inference", "aiproxy", "oneapi", "new-api"], tier="llm"),
 ]

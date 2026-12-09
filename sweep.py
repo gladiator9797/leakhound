@@ -215,6 +215,25 @@ def harvest_artifacts(out_dir: Path, repos: list[str], max_per_repo=6, cap_mb=15
                 n += 1
         except Exception:
             pass
+        try:
+            runs = gh_api_json(["repos/" + repo + "/actions/runs", "-f", "per_page=5"]) or {}
+            for run in (runs.get("workflow_runs") or [])[:3]:
+                rid = run.get("id")
+                if not rid:
+                    continue
+                dest = rdir / f"runlogs-{rid}.zip"
+                if dest.exists() and dest.stat().st_size > 512 and dest.read_bytes()[:1] != b"{":
+                    files.append(str(dest))
+                    continue
+                with open(dest, "wb") as fh:
+                    subprocess.run(["gh", "api", f"repos/{repo}/actions/runs/{rid}/logs"],
+                                   stdout=fh, stderr=subprocess.DEVNULL, timeout=600)
+                if dest.exists() and dest.stat().st_size > 512 and dest.read_bytes()[:1] != b"{":
+                    files.append(str(dest))
+                elif dest.exists():
+                    dest.unlink()  # expired / action_required -> tiny JSON body (vault skill)
+        except Exception:
+            pass
         time.sleep(0.3)
     (out_dir / "artifact_files.txt").write_text("\n".join(files))
     print(f"[sweep] artifacts harvested: {len(files)} files from {len(repos)} repos", flush=True)
@@ -229,6 +248,63 @@ def scan_file(path: str, out_dir: Path, timeout: int, delay: float) -> dict:
     with open(d / "scan.log", "w") as lf:
         p = subprocess.run(cmd, stdout=lf, stderr=subprocess.STDOUT, timeout=timeout + 120)
     return {"repo": path, "exit": p.returncode, "seconds": round(time.monotonic() - t0, 1)}
+
+ISSUE_QUERIES = ["sk-or-v1- in:body", "sk-ant-api03 in:body", "AIzaSy in:body",
+                 "ZHIPUAI_API_KEY in:body", "DASHSCOPE_API_KEY in:body"]
+
+def harvest_issues(out_dir: Path, per_query=15) -> list[str]:
+    """Issue/PR bodies are a first-class leak surface (people paste keys asking for help)."""
+    idir = out_dir / "issues"
+    idir.mkdir(parents=True, exist_ok=True)
+    files = []
+    for q in ISSUE_QUERIES:
+        d = gh_api_json(["search/issues", "-f", f"q={q}", "-f", "per_page=30"])
+        if not isinstance(d, dict):
+            print(f"[sweep] issues query throttled — backoff", flush=True)
+            time.sleep(20)
+            d = gh_api_json(["search/issues", "-f", f"q={q}", "-f", "per_page=30"])
+            if not isinstance(d, dict):
+                continue
+        for it in (d.get("items") or [])[:per_query]:
+            repo = (it.get("repository_url") or "").split("repos/")[-1]
+            num = it.get("number")
+            if not repo or not num:
+                continue
+            full = gh_api_json(["repos/" + repo + "/issues/" + str(num)])
+            body = (full or {}).get("body") or ""
+            time.sleep(0.3)
+            if len(body) < 12:
+                continue
+            dest = idir / f"{repo.replace('/', '--')}-{num}.txt"
+            dest.write_text(body)
+            files.append(str(dest))
+        print(f"[sweep] issues {q!r}: +{min(len(d.get('items') or []), per_query)} (total {len(files)})", flush=True)
+        time.sleep(7)
+    (out_dir / "issue_files.txt").write_text("\n".join(files))
+    return files
+
+def harvest_recent(out_dir: Path, pages=3, since="2026-11-20") -> list[str]:
+    """UNBIASED baseline sample: recently created repos, no code-search bias.
+    This gives the per-repo prevalence number the dissertation needs."""
+    names = []
+    for page in range(1, pages + 1):
+        d = gh_api_json(["search/repositories", "-f",
+                         f"q=created:>{since} fork:false size:<50000",
+                         "-f", "per_page=100", "-f", f"page={page}", "-f", "sort=created"])
+        if not isinstance(d, dict):
+            time.sleep(20)
+            d = gh_api_json(["search/repositories", "-f",
+                             f"q=created:>{since} fork:false size:<50000",
+                             "-f", "per_page=100", "-f", f"page={page}", "-f", "sort=created"])
+            if not isinstance(d, dict):
+                break
+        names += [it["full_name"] for it in d.get("items", []) if it.get("full_name")]
+        if len(d.get("items", [])) < 100:
+            break
+        time.sleep(8)
+    (out_dir / "recent_pool.txt").write_text("\n".join(names))
+    print(f"[sweep] recent-repo pool: {len(names)} (created>{since})", flush=True)
+    return names
 
 def repo_meta_graphql(names: list[str]) -> dict[str, dict]:
     """Batched metadata via GraphQL aliases — 80 repos/request instead of 600 REST calls
@@ -393,10 +469,11 @@ def main():
                     help="deep dive: also fetch GitHub PR head refs (refs/pull/*) per repo")
     ap.add_argument("--also-wiki", action="store_true",
                     help="deep dive: also scan each repo's <repo>.wiki.git")
-    ap.add_argument("--surface", choices=["code", "gists", "artifacts"], default="code",
-                    help="gists = recent public gists; artifacts = release assets + Actions artifacts of --artifacts-repos")
+    ap.add_argument("--surface", choices=["code", "gists", "artifacts", "issues", "recent"], default="code",
+                    help="gists | artifacts (release+actions) | issues (bodies) | recent (unbiased baseline)")
     ap.add_argument("--gist-pages", type=int, default=3)
     ap.add_argument("--artifacts-repos", help="repos file to mine for release assets + Actions artifacts")
+    ap.add_argument("--recent-since", default="2026-11-20", help="baseline sample: repos created after this date")
     ap.add_argument("--exclude-file", help="file with repo names to skip (previous waves, dorks)")
     args = ap.parse_args()
 
@@ -418,6 +495,15 @@ def main():
         repos = [l.strip() for l in open(args.artifacts_repos) if l.strip() and not l.startswith("#")]
         pick = harvest_artifacts(out_dir, repos[:args.meta_cap])
         seed_note = f"artifact_files={len(pick)}"
+    elif args.surface == "issues":
+        pick = harvest_issues(out_dir, per_query=15)
+        seed_note = f"issue_files={len(pick)}"
+    elif args.surface == "recent":
+        pool = harvest_recent(out_dir, pages=3, since=args.recent_since)
+        rng = random.Random(args.seed)
+        pick = rng.sample(pool, min(len(pool), args.sample))
+        seed_note = f"recent_pool={len(pool)}"
+        (out_dir / "repos.txt").write_text("\n".join(pick))
     elif args.pool_file:
         pool = [l.strip() for l in open(args.pool_file) if l.strip() and not l.startswith("#")]
         print(f"[sweep] pool reused from {args.pool_file}: {len(pool)} repos", flush=True)
