@@ -283,11 +283,11 @@ def harvest_issues(out_dir: Path, per_query=15) -> list[str]:
     (out_dir / "issue_files.txt").write_text("\n".join(files))
     return files
 
-def harvest_recent(out_dir: Path, pages=3, since="2026-11-20") -> list[str]:
+def harvest_recent(out_dir: Path, pages=3, since="2026-11-20", page_start=1) -> list[str]:
     """UNBIASED baseline sample: recently created repos, no code-search bias.
     This gives the per-repo prevalence number the dissertation needs."""
     names = []
-    for page in range(1, pages + 1):
+    for page in range(page_start, page_start + pages):
         d = gh_api_json(["search/repositories", "-f",
                          f"q=created:>{since} fork:false size:<50000",
                          "-f", "per_page=100", "-f", f"page={page}", "-f", "sort=created"])
@@ -578,6 +578,7 @@ def main():
     ap.add_argument("--gist-pages", type=int, default=3)
     ap.add_argument("--artifacts-repos", help="repos file to mine for release assets + Actions artifacts")
     ap.add_argument("--recent-since", default="2026-11-20", help="baseline sample: repos created after this date")
+    ap.add_argument("--recent-page-start", type=int, default=1, help="search result page offset (extend pool beyond first 300)")
     ap.add_argument("--exclude-file", help="file with repo names to skip (previous waves, dorks)")
     args = ap.parse_args()
 
@@ -603,7 +604,7 @@ def main():
         pick = harvest_issues(out_dir, per_query=15)
         seed_note = f"issue_files={len(pick)}"
     elif args.surface == "recent":
-        pool = harvest_recent(out_dir, pages=3, since=args.recent_since)
+        pool = harvest_recent(out_dir, pages=3, since=args.recent_since, page_start=args.recent_page_start)
         rng = random.Random(args.seed)
         pick = rng.sample(pool, min(len(pool), args.sample))
         seed_note = f"recent_pool={len(pool)}"
