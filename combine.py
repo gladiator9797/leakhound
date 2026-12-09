@@ -96,22 +96,26 @@ def main():
         if lane == "baseline-random":
             baseline["repos"].add(repo)
         for f in findings:
-            if f.get("tier") != "llm":
-                continue
-            st["candidates"] += 1
-            is_format = f.get("confidence") == "FORMAT" and not f.get("allowlisted")
-            if lane == "baseline-random":
-                baseline["candidates"] += 1
-                baseline["repos_with_llm"].add(repo)
-                if is_format:
-                    baseline["format_candidates"] += 1
-                    baseline["repos_with_format"].add(repo)
             verdict = ((f.get("verified") or {}).get("verdict")) or "NOT_CHECKED"
+            is_llm = f.get("tier") == "llm"
+            is_live = str(verdict).startswith("ALIVE")
+            if is_llm:
+                st["candidates"] += 1
+                is_format = f.get("confidence") == "FORMAT" and not f.get("allowlisted")
+                if lane == "baseline-random":
+                    baseline["candidates"] += 1
+                    baseline["repos_with_llm"].add(repo)
+                    if is_format:
+                        baseline["format_candidates"] += 1
+                        baseline["repos_with_format"].add(repo)
+            if not (is_llm or is_live):
+                continue  # classic-tier noise without verified liveness stays out of key-level stats
             st["verdicts"][verdict] += 1
-            k = (f["provider"], f["value"])
+            k = (f["provider"], f["value"], f.get("tier", "classic"))
             e = keys.get(k)
             if e is None:
-                e = keys[k] = {"provider": f["provider"], "rule": f["rule"], "value": f["value"],
+                e = keys[k] = {"provider": f["provider"], "rule": f["rule"], "tier": f.get("tier", "classic"),
+                               "value": f["value"],
                                "mask": f.get("value_masked") or mask(f["value"]),
                                "verdict": verdict, "detail": (f.get("verified") or {}).get("detail", ""),
                                "locations": []}
