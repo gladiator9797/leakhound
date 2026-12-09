@@ -533,16 +533,22 @@ class Scanner:
                               sev=r["sev"], conf=r["conf"], file=path, line_no=idx + 1,
                               value=val.strip().strip('"\''), snippet=line.strip(),
                               blob_sha=blob_sha)
-            # entropy sweep
+            # entropy sweep (stricter on commit/tag messages — they are FP-prone)
+            min_len, min_ent = 20, 3.75
+            if path.startswith("<commit-msg>") or path.startswith("<tag-msg>"):
+                min_len, min_ent = 26, 4.3
             if len(line) < 20000 and any(k in low for k in ENTROPY_KW) and re.search(r"[:=]", line):
                 added = 0
                 for t in ENTROPY_TOKEN_RX.finditer(line):
                     tok = t.group(0).strip(".=")
-                    if len(tok) < 20 or tok.startswith(("http", "//")) or tok.count("/") > 3:
+                    if len(tok) < min_len or tok.startswith(("http", "//")) or tok.count("/") > 3:
                         continue
                     if not (any(c.isdigit() for c in tok) and any(c.isalpha() for c in tok)):
                         continue
-                    if shannon(tok) >= 3.75:
+                    digits = sum(1 for c in tok if c.isdigit())
+                    if digits / max(1, len(tok)) > 0.6:  # numeric-glue commit strings, not secrets
+                        continue
+                    if shannon(tok) >= min_ent:
                         self._add(rule_id="entropy_generic", provider="generic", tier="entropy",
                                   sev="MED", conf="ENTROPY", file=path, line_no=idx + 1,
                                   value=tok, snippet=line.strip(), blob_sha=blob_sha)
