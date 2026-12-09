@@ -59,12 +59,13 @@ CONF_ORDER = {"FORMAT": 3, "CONTEXT": 2, "ENTROPY": 1, "LOW": 0}
 # Rules
 # ---------------------------------------------------------------------------
 
-def R(id_, provider, sev, conf, rx, kw=None, kw_any=None, tier="classic", verify=None):
-    """kw: ALL keywords must appear in the line (lowercased). kw_any: at least one."""
+def R(id_, provider, sev, conf, rx, kw=None, kw_any=None, tier="classic", verify=None, hex_fp=False):
+    """kw: ALL keywords must appear in the line (lowercased). kw_any: at least one.
+    hex_fp: pure-hex captures + broad kw = hash/md5 FP signature -> confidence downgraded LOW."""
     return {
         "id": id_, "provider": provider, "sev": sev, "conf": conf,
         "rx": rx, "kw": kw or [], "kw_any": kw_any or [],
-        "tier": tier, "verify": verify,
+        "tier": tier, "verify": verify, "hex_fp": hex_fp,
     }
 
 # ---- LLM / AI model provider keys (primary focus) ----
@@ -78,11 +79,11 @@ LLM_RULES = [
     R("xai",             "xAI (Grok)",       "HIGH", "FORMAT", r"\bxai-[A-Za-z0-9]{10,}\b", tier="llm", verify="xai"),
     R("cerebras",        "Cerebras",         "HIGH", "FORMAT", r"\bcsk-[a-z0-9]{40,60}\b", tier="llm", verify="cerebras"),
     R("fireworks",       "Fireworks AI",     "HIGH", "FORMAT", r"\bfw_[A-Za-z0-9]{16,64}\b", tier="llm", verify="fireworks"),
-    R("mistral_api",     "Mistral AI",       "HIGH", "CONTEXT", r"\b([A-Za-z0-9]{32})\b", kw=["mistral"], tier="llm", verify="mistral"),
+    R("mistral_api",     "Mistral AI",       "HIGH", "CONTEXT", r"\b([A-Za-z0-9]{32})\b", kw=["mistral"], tier="llm", verify="mistral", hex_fp=True),
     R("deepseek",        "DeepSeek",         "HIGH", "CONTEXT", r"\b(sk-[a-f0-9]{32})\b", kw=["deepseek"], tier="llm", verify="deepseek"),
     R("together",        "Together AI",      "HIGH", "CONTEXT",
       r"(?i:\bTOGETHER[_\-]?API[_\-]?KEY[\"'\s:=]{1,6}([0-9a-f]{64})\b)", tier="llm", verify="together"),
-    R("cohere",          "Cohere",           "MED",  "CONTEXT", r"\b([A-Za-z0-9]{40})\b", kw=["cohere"], tier="llm", verify="cohere"),
+    R("cohere",          "Cohere",           "MED",  "CONTEXT", r"\b([A-Za-z0-9]{40})\b", kw=["cohere"], tier="llm", verify="cohere", hex_fp=True),
     R("huggingface",     "Hugging Face",     "HIGH", "FORMAT", r"\bhf_[A-Za-z0-9]{30,44}\b", tier="llm", verify="huggingface"),
     R("replicate",       "Replicate",        "HIGH", "FORMAT", r"\br8_[A-Za-z0-9]{30,44}\b", tier="llm", verify="replicate"),
     R("perplexity",      "Perplexity",       "HIGH", "FORMAT", r"\bpplx-[A-Za-z0-9]{30,60}\b", tier="llm"),
@@ -96,7 +97,7 @@ LLM_RULES = [
     R("qianfan",         "Baidu Qianfan",    "MED",  "CONTEXT", r"\b(bce-v3/ALTAK-[A-Za-z0-9]{15,40}/[A-Za-z0-9+/=]{20,80})\b", kw_any=["qianfan", "baidu", "ernie", "bce"], tier="llm"),
     R("doubao_ark",      "Volcengine Doubao","MED",  "CONTEXT", r"\b([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b", kw_any=["doubao", "volcengine", "ark_api"], tier="llm"),
     R("tencent_secret",  "Tencent Cloud",    "HIGH", "FORMAT", r"\bAKID[A-Za-z0-9]{13,40}\b", tier="llm"),
-    R("ai21",            "AI21 Labs",        "MED",  "CONTEXT", r"\b([A-Za-z0-9]{32})\b", kw_any=["ai21"], tier="llm"),
+    R("ai21",            "AI21 Labs",        "MED",  "CONTEXT", r"\b([A-Za-z0-9]{32})\b", kw_any=["ai21"], tier="llm", hex_fp=True),
     R("supabase_service", "Supabase service_role", "CRIT", "CONTEXT",
       r"\b(eyJ[A-Za-z0-9_\-]{20,}\.eyJ[A-Za-z0-9_\-]{20,}\.[A-Za-z0-9_\-]{20,})\b",
       kw_any=["supabase", "service_role", "anon_key"], tier="llm"),
@@ -166,8 +167,8 @@ CLASSIC_RULES = [
     R("linear_api",        "Linear",     "HIGH", "FORMAT", r"\blin_api_[A-Za-z0-9]{40}\b"),
     R("figma_token",       "Figma",      "MED",  "FORMAT", r"\bfigd_[A-Za-z0-9_\-]{27,44}\b"),
     R("postman_key",       "Postman",    "HIGH", "FORMAT", r"\bPMAK-[A-Za-z0-9_\-]{50,90}\b"),
-    R("cloudflare_token",  "Cloudflare", "MED",  "CONTEXT", r"\b([A-Za-z0-9_\-]{40})\b", kw=["cloudflare"]),
-    R("datadog_key",       "Datadog",    "MED",  "CONTEXT", r"\b([0-9a-f]{32})\b", kw=["datadog"]),
+    R("cloudflare_token",  "Cloudflare", "MED",  "CONTEXT", r"\b([A-Za-z0-9_\-]{40})\b", kw=["cloudflare"], hex_fp=True),
+    R("datadog_key",       "Datadog",    "MED",  "CONTEXT", r"\b([0-9a-f]{32})\b", kw=["datadog"], hex_fp=True),
     R("facebook_token",    "Meta",       "MED",  "CONTEXT", r"\b(EA[A-Za-z0-9]{80,})\b", kw_any=["facebook", "meta_", "fb_"]),
     R("gcp_sa_json",       "GCP SA JSON","HIGH", "FORMAT", r"\x22type\x22\s*:\s*\x22service_account\x22"),
     R("sa_json_privkey",   "GCP SA JSON","CRIT", "FORMAT", r"\x22private_key\x22\s*:\s*\x22-----BEGIN"),
@@ -533,10 +534,13 @@ class Scanner:
                     continue
                 for m in r["_rx"].finditer(line):
                     g = 1 if m.groups() else 0
-                    val = m.group(g) or m.group(0)
+                    val = (m.group(g) or m.group(0)).strip().strip('"\'')
+                    conf_eff = r["conf"]
+                    if r.get("hex_fp") and re.fullmatch(r"[0-9a-f]+", val, re.IGNORECASE):
+                        conf_eff = "LOW"  # pure-hex + broad kw = hash/md5 FP signature
                     self._add(rule_id=r["id"], provider=r["provider"], tier=r["tier"],
-                              sev=r["sev"], conf=r["conf"], file=path, line_no=idx + 1,
-                              value=val.strip().strip('"\''), snippet=line.strip(),
+                              sev=r["sev"], conf=conf_eff, file=path, line_no=idx + 1,
+                              value=val, snippet=line.strip(),
                               blob_sha=blob_sha)
             # entropy sweep (stricter on commit/tag messages — they are FP-prone)
             min_len, min_ent = 20, 3.75
