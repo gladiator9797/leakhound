@@ -933,6 +933,37 @@ def scan_repo(target, opts) -> dict:
             scanner.scan_blob(prefix + path, data, sha)
         _, obj_path = list_objects(r, opts.max_commits, deadline, stats)
         stream_blobs(r, obj_path, opts.max_blob_size, deadline, stats, on_blob)
+        # commit messages are a real leak surface — people paste keys into them
+        try:
+            p = subprocess.Popen(["git", "log", "--all", "--format=%x00%H%x00%B"], cwd=r,
+                                 env=GIT_ENV, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            raw = p.stdout.read(128 * 1024 * 1024)
+            p.wait(timeout=120)
+            for rec in raw.decode(errors="replace").split("\x00"):
+                rec = rec.strip()
+                if not rec:
+                    continue
+                sha, _, msg = rec.partition("\n")
+                if sha and 7 <= len(sha) <= 64 and msg.strip():
+                    scanner.scan_text(msg, f"{prefix}<commit-msg>{sha[:12]}", None)
+        except Exception:
+            pass
+        # annotated tag messages
+        try:
+            p = subprocess.Popen(["git", "for-each-ref", "refs/tags",
+                                  "--format=%(refname)%00%(contents)"], cwd=r,
+                                 env=GIT_ENV, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            raw = p.stdout.read(32 * 1024 * 1024)
+            p.wait(timeout=60)
+            for rec in raw.decode(errors="replace").split("\x00"):
+                rec = rec.strip()
+                if not rec:
+                    continue
+                ref, _, msg = rec.partition("\n")
+                if ref and msg.strip():
+                    scanner.scan_text(msg, f"{prefix}<tag-msg>{ref.split('/')[-1]}", None)
+        except Exception:
+            pass
 
     head = ""
     try:
@@ -1063,7 +1094,9 @@ def main(argv=None):
     global GIT_ENV, RULE_BY_ID, RULE_VERIFIED
     ap = argparse.ArgumentParser(prog="leakhound", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("target", nargs="?", help="repo URL (github/gitlab/bitbucket/any https git) or local path")
+    ap.add_argument("target", nargs="?", help="repo URL (github/gitlab/bitbucket/any https git), local path, or — with --scan-file — a local file/zip to scan directly")
+    ap.add_argument("--scan-file", action="store_true",
+                    help="scan a local file directly (zip/jar/apk members in-memory, plain text otherwise) — no git involved")
     ap.add_argument("--out", help="output dir (default ./leakhound-out/<name>-<ts>)")
     ap.add_argument("--work", default="./leakhound-work", help="work dir for bare clones")
     ap.add_argument("--no-verify", action="store_true", help="skip live liveness verification")
@@ -1102,6 +1135,29 @@ def main(argv=None):
 
     if not args.target:
         ap.error("target repo URL (or --selftest / --list-rules) required")
+
+    if args.scan_file:
+        p = os.path.abspath(args.target)
+        if not os.path.isfile(p):
+            return 2
+        stats = {"commits": 0, "objects": 0, "blobs": 0, "files": 0, "bytes_scanned": 0,
+                 "skipped_oversize": 0, "archive_entries": 0, "duration": 0.0}
+        t0 = time.monotonic()
+        scanner = Scanner(args, stats)
+        data = open(p, "rb").read(200 * 1024 * 1024)
+        scanner.scan_blob(os.path.basename(p), data, None)
+        stats["duration"] = time.monotonic() - t0
+        nver = 0
+        if not args.no_verify:
+            print("[leakhound] verifying liveness (read-only + bogus-value control)…")
+            nver = run_verification(scanner.findings, args.verify_delay)
+        result = {"findings": scanner.findings, "stats": stats, "head": "", "repo_kept": None}
+        ts = datetime.now().strftime("%Y%m%d-%H%M%S")
+        args.out = args.out or os.path.join("leakhound-out", f"scanfile-{ts}")
+        n_alive = write_reports(args.out, {"platform": "file", "url": p, "name": os.path.basename(p)}, result, args.redact)
+        print(f"[leakhound] scan-file: findings={len(scanner.findings)} verified_calls={nver} duration={stats['duration']:.1f}s")
+        print(f"ALIVE={sum(1 for f in scanner.findings if f['verified'] and (f['verified']['verdict'] or '').startswith('ALIVE'))}  report: {args.out}/report.md")
+        return 1 if n_alive else 0
 
     target = parse_target(args.target)
     ts = datetime.now().strftime("%Y%m%d-%H%M%S")

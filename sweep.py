@@ -166,6 +166,70 @@ def harvest_gists(out_dir: Path, pages: int) -> list[str]:
     (out_dir / "gists.txt").write_text("\n".join(names))
     return names
 
+def harvest_artifacts(out_dir: Path, repos: list[str], max_per_repo=6, cap_mb=150) -> list[str]:
+    """Release assets + GitHub Actions artifacts (the vault skill's 'real leak surface':
+    secrets inlined into builds and republished as downloadable archives)."""
+    adir = out_dir / "downloads"
+    adir.mkdir(parents=True, exist_ok=True)
+    files = []
+    zipext = (".zip", ".jar", ".war", ".apk", ".ipa", ".whl", ".nupkg")
+    for repo in repos:
+        rdir = adir / safe_name(repo)
+        rdir.mkdir(parents=True, exist_ok=True)
+        try:
+            rels = gh_api_json(["repos/" + repo + "/releases", "-f", "per_page=5"]) or []
+            for rel in rels:
+                for a in (rel.get("assets") or []):
+                    url, name, size = a.get("browser_download_url"), a.get("name", ""), int(a.get("size") or 0)
+                    if not url or size > cap_mb * 1024 * 1024 or not name.lower().endswith(zipext):
+                        continue
+                    dest = rdir / name
+                    if not dest.exists():
+                        subprocess.run(["curl", "-sL", "--max-filesize", str(cap_mb * 1024 * 1024),
+                                        "-o", str(dest), url], timeout=300,
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    if dest.exists() and dest.stat().st_size > 512:
+                        files.append(str(dest))
+        except Exception:
+            pass
+        try:
+            arts = gh_api_json(["repos/" + repo + "/actions/artifacts", "-f", "per_page=30"]) or {}
+            n = 0
+            for a in (arts.get("artifacts") or []):
+                if n >= max_per_repo:
+                    break
+                if a.get("expired"):
+                    continue
+                url = a.get("archive_download_url")
+                if not url:
+                    continue
+                dest = rdir / f"{a.get('name', 'artifact')}-{a.get('id')}.zip"
+                if not dest.exists():
+                    with open(dest, "wb") as fh:
+                        subprocess.run(["gh", "api", url], stdout=fh,
+                                       stderr=subprocess.DEVNULL, timeout=600)
+                if dest.exists() and dest.stat().st_size > 512 and dest.read_bytes()[:1] != b"{":
+                    files.append(str(dest))
+                elif dest.exists():
+                    dest.unlink()  # expired artifact -> tiny JSON body
+                n += 1
+        except Exception:
+            pass
+        time.sleep(0.3)
+    (out_dir / "artifact_files.txt").write_text("\n".join(files))
+    print(f"[sweep] artifacts harvested: {len(files)} files from {len(repos)} repos", flush=True)
+    return files
+
+def scan_file(path: str, out_dir: Path, timeout: int, delay: float) -> dict:
+    d = out_dir / safe_name(path)
+    d.mkdir(parents=True, exist_ok=True)
+    cmd = [sys.executable, "-I", str(TOOL), path, "--scan-file",
+           "--out", str(d), "--verify-delay", str(delay)]
+    t0 = time.monotonic()
+    with open(d / "scan.log", "w") as lf:
+        p = subprocess.run(cmd, stdout=lf, stderr=subprocess.STDOUT, timeout=timeout + 120)
+    return {"repo": path, "exit": p.returncode, "seconds": round(time.monotonic() - t0, 1)}
+
 def repo_meta_graphql(names: list[str]) -> dict[str, dict]:
     """Batched metadata via GraphQL aliases — 80 repos/request instead of 600 REST calls
     (REST secondary rate limits trigger around sustained ~5 rps and cascade-fail)."""
@@ -329,9 +393,10 @@ def main():
                     help="deep dive: also fetch GitHub PR head refs (refs/pull/*) per repo")
     ap.add_argument("--also-wiki", action="store_true",
                     help="deep dive: also scan each repo's <repo>.wiki.git")
-    ap.add_argument("--surface", choices=["code", "gists"], default="code",
-                    help="gists = scan recent public GitHub gists (each is a git repo)")
+    ap.add_argument("--surface", choices=["code", "gists", "artifacts"], default="code",
+                    help="gists = recent public gists; artifacts = release assets + Actions artifacts of --artifacts-repos")
     ap.add_argument("--gist-pages", type=int, default=3)
+    ap.add_argument("--artifacts-repos", help="repos file to mine for release assets + Actions artifacts")
     ap.add_argument("--exclude-file", help="file with repo names to skip (previous waves, dorks)")
     args = ap.parse_args()
 
@@ -347,6 +412,12 @@ def main():
         rng = random.Random(args.seed)
         pick = rng.sample(gists, min(len(gists), args.sample))
         seed_note = f"gists_pool={len(gists)}"
+    elif args.surface == "artifacts":
+        if not args.artifacts_repos:
+            ap.error("--surface artifacts requires --artifacts-repos <repos file>")
+        repos = [l.strip() for l in open(args.artifacts_repos) if l.strip() and not l.startswith("#")]
+        pick = harvest_artifacts(out_dir, repos[:args.meta_cap])
+        seed_note = f"artifact_files={len(pick)}"
     elif args.pool_file:
         pool = [l.strip() for l in open(args.pool_file) if l.strip() and not l.startswith("#")]
         print(f"[sweep] pool reused from {args.pool_file}: {len(pool)} repos", flush=True)
@@ -374,10 +445,13 @@ def main():
 
     results = []
     with ThreadPoolExecutor(max_workers=args.workers) as ex:
-        futs = {ex.submit(scan_repo, r["full_name"] if isinstance(r, dict) else r,
-                          out_dir, args.timeout, args.max_total_mb, args.verify_delay,
-                          args.include_prs, args.also_wiki): r
-                for r in pick}
+        if args.surface == "artifacts":
+            futs = {ex.submit(scan_file, r, out_dir, args.timeout, args.verify_delay): r for r in pick}
+        else:
+            futs = {ex.submit(scan_repo, r["full_name"] if isinstance(r, dict) else r,
+                              out_dir, args.timeout, args.max_total_mb, args.verify_delay,
+                              args.include_prs, args.also_wiki): r
+                    for r in pick}
         done = 0
         for fut in as_completed(futs):
             try:
