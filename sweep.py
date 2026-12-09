@@ -65,6 +65,34 @@ QUERIES_WAVE2 = [
     "sk-ant-api03- language:JavaScript",
 ]
 
+# Wave3: Claude/Kimi/GLM/Qwen/Doubao/ERNIE/Hunyuan/StepFun/SiliconFlow/AI21 … env surfaces + key literals
+QUERIES_WAVE3 = [
+    "CLAUDE_API_KEY path:.env",
+    "ANTHROPIC_API_KEY sk-ant",
+    "KIMI_API_KEY path:.env",
+    "MOONSHOT_API_KEY path:.env",
+    "DASHSCOPE_API_KEY path:.env",
+    "QWEN_API_KEY path:.env",
+    "DASHSCOPE path:.env",
+    "ARK_API_KEY path:.env",
+    "DOUBAO_API_KEY path:.env",
+    "MINIMAX_API_KEY path:.env",
+    "STEPFUN_API_KEY path:.env",
+    "SILICONFLOW_API_KEY path:.env",
+    "YI_API_KEY path:.env",
+    "LINGYI_API_KEY path:.env",
+    "ERNIE_API_KEY path:.env",
+    "QIANFAN path:.env",
+    "HUNYUAN_API_KEY path:.env",
+    "TENCENT_API_KEY path:.env",
+    "AI21_API_KEY path:.env",
+    "PERPLEXITY_API_KEY path:.env",
+    "pplx- path:.env",
+    "xai- path:.env",
+    "csk- path:.env",
+    "fw_ path:.env",
+]
+
 SEARCH_MIN_INTERVAL = 6.5   # code search secondary rate limit ~10/min
 SEARCH_SLEEP_ON_403 = 25.0
 
@@ -167,7 +195,8 @@ def pick_sample(pool, cap, size_cap_kb, seed, out_dir: Path) -> list[dict]:
     return ok
 
 
-def scan_repo(repo: str, out_dir: Path, timeout: int, max_mb: int, delay: float) -> dict:
+def scan_repo(repo: str, out_dir: Path, timeout: int, max_mb: int, delay: float,
+              include_prs: bool = False) -> dict:
     safe = repo.replace("/", "-")
     d = out_dir / safe
     log = (d / "scan.log")
@@ -175,6 +204,8 @@ def scan_repo(repo: str, out_dir: Path, timeout: int, max_mb: int, delay: float)
     cmd = [sys.executable, "-I", str(TOOL), f"https://github.com/{repo}",
            "--out", str(d), "--timeout", str(timeout), "--max-total-mb", str(max_mb),
            "--verify-delay", str(delay)]
+    if include_prs:
+        cmd.append("--include-prs")
     t0 = time.monotonic()
     with open(log, "w") as lf:
         p = subprocess.run(cmd, stdout=lf, stderr=subprocess.STDOUT, timeout=timeout + 120)
@@ -262,8 +293,10 @@ def main():
     ap.add_argument("--seed", type=int, default=1337)
     ap.add_argument("--repos-file", help="skip harvesting; scan repos from file (name per line)")
     ap.add_argument("--pool-file", help="skip code search; reuse harvested pool names file")
-    ap.add_argument("--queries", choices=["wave1", "wave2"], default="wave1",
-                    help="query family (wave2 = extended providers/surfaces)")
+    ap.add_argument("--queries", choices=["wave1", "wave2", "wave3"], default="wave1",
+                    help="query family (wave2 = extended providers; wave3 = Claude/Kimi/GLM/Qwen/… + cumulative)")
+    ap.add_argument("--include-prs", action="store_true",
+                    help="deep dive: also fetch GitHub PR head refs (refs/pull/*) per repo")
     ap.add_argument("--exclude-file", help="file with repo names to skip (previous waves, dorks)")
     args = ap.parse_args()
 
@@ -283,7 +316,8 @@ def main():
         seed_note = f"pool={len(pool)} eligible={len(eligible)}"
         (out_dir / "repos.txt").write_text("\n".join(m["full_name"] for m in pick))
     else:
-        queries = QUERIES if args.queries == "wave1" else QUERIES + QUERIES_WAVE2
+        queries = {"wave1": QUERIES, "wave2": QUERIES + QUERIES_WAVE2,
+                   "wave3": QUERIES + QUERIES_WAVE2 + QUERIES_WAVE3}[args.queries]
         pool = harvest(out_dir, args.pages_per_query, queries)
         if args.exclude_file:
             excl = {l.strip() for l in open(args.exclude_file) if l.strip() and not l.startswith("#")}
@@ -301,7 +335,8 @@ def main():
     results = []
     with ThreadPoolExecutor(max_workers=args.workers) as ex:
         futs = {ex.submit(scan_repo, r["full_name"] if isinstance(r, dict) else r,
-                          out_dir, args.timeout, args.max_total_mb, args.verify_delay): r
+                          out_dir, args.timeout, args.max_total_mb, args.verify_delay,
+                          args.include_prs): r
                 for r in pick}
         done = 0
         for fut in as_completed(futs):
@@ -316,7 +351,8 @@ def main():
     (out_dir / "scans.json").write_text(json.dumps(results, indent=2))
     summary = aggregate(out_dir, [r["repo"] for r in results], args.seed,
                         args.repos_file and "repos-file" or
-                        (QUERIES if args.queries == "wave1" else QUERIES + QUERIES_WAVE2))
+                        {"wave1": QUERIES, "wave2": QUERIES + QUERIES_WAVE2,
+                         "wave3": QUERIES + QUERIES_WAVE2 + QUERIES_WAVE3}[args.queries])
     v = summary["verdicts"]
     print(f"\n[sweep] DONE repos_scanned={summary['methodology']['repos_scanned']} "
           f"llm_candidates={summary['llm_candidates']} "
