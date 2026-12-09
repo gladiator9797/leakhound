@@ -1,0 +1,22 @@
+name: self-scan
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '23 3 * * *'
+permissions:
+  contents: read
+  security-events: write
+jobs:
+  leakhound:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: leakhound (dogfood)
+        uses: ./
+        with:
+          verify: 'true'
+          upload-sarif: 'true'
