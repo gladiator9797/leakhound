@@ -676,6 +676,55 @@ CHECKS = {
 NEG_STATUSES = {400, 401, 403, 404}   # control must land here to prove validation
 DEAD_STATUSES = {401, 403, 404}
 
+# ---------------------------------------------------------------------------
+# Balance layer: a key that validates is ALIVE; whether it still has spendable
+# credit is a separate verdict. Only providers with a read-only balance endpoint
+# get one; everyone else stays "ALIVE" (balance unknown). All read-only.
+# ---------------------------------------------------------------------------
+BALANCE_CHECKS = {
+    "deepseek":    lambda v: http("https://api.deepseek.com/user/balance", headers=bearer(v)),
+    "siliconflow": lambda v: http("https://api.siliconflow.cn/v1/user/info", headers=bearer(v)),
+}
+
+def _fnum(s):
+    try:
+        return float(str(s).replace(",", "").strip())
+    except (TypeError, ValueError):
+        return None
+
+def check_balance(verify_id: str, value: str, pos_body: bytes):
+    """Returns (has_credit: bool|None, detail: str|None). None = unknown."""
+    if verify_id == "openrouter":
+        # /key response already fetched during verification — no extra call
+        try:
+            d = json.loads(pos_body).get("data", {})
+            usage, limit = _fnum(d.get("usage")), _fnum(d.get("limit"))
+            if limit is None:
+                return True, f"no credit limit set (unlimited); used=${usage if usage is not None else '?'}"
+            rem = round(limit - (usage or 0.0), 2)
+            return rem > 0, f"${rem} remaining of ${limit} (used ${usage or 0.0})"
+        except Exception:
+            return None, None
+    fn = BALANCE_CHECKS.get(verify_id)
+    if fn is None:
+        return None, None
+    st, body = fn(value)
+    if not (200 <= st < 300):
+        return None, None
+    try:
+        j = json.loads(body)
+    except Exception:
+        return None, None
+    if verify_id == "deepseek":
+        infos = j.get("balance_infos") or []
+        tot = sum(_fnum(i.get("total_balance")) or 0.0 for i in infos)
+        cur = (infos[0].get("currency") if infos else "") or ""
+        return tot > 0, f"{tot} {cur} (is_available={j.get('is_available')})"
+    if verify_id == "siliconflow":
+        tot = _fnum(j.get("totalBalance"))
+        return (tot or 0) > 0, f"{tot if tot is not None else j.get('balance')} CNY"
+    return None, None
+
 # Some providers return HTTP 200 with an in-body error contract (e.g. Slack {"ok":false}).
 NEG_BODY_RX = {
     "slack": re.compile(r'"ok"\s*:\s*false|invalid_auth|token_missing|account_inactive'),
@@ -708,17 +757,19 @@ def verify_key(rule_id, verify_id, value, delay):
         time.sleep(delay)
         stn, bodyn = fn(mutate(value))
         if _neg(verify_id, stn, bodyn):
-            extra = ""
             if verify_id == "openrouter":
                 try:
-                    d = json.loads(body).get("data", {})
-                    if d.get("disabled"):
+                    if json.loads(body).get("data", {}).get("disabled"):
                         return {"verdict": "DEAD", "detail": "key flagged disabled/revoked by OpenRouter", "status": st}
-                    extra = f" usage={d.get('usage')} limit={d.get('limit')} free_tier={d.get('is_free_tier')}"
                 except Exception:
                     pass
-            return {"verdict": "ALIVE", "detail": f"accepted ({st}) + bogus control rejected ({stn}){extra}",
-                    "status": st}
+            base = f"accepted ({st}) + bogus control rejected ({stn})"
+            credit, bal = check_balance(verify_id, value, body)
+            if credit is None:
+                return {"verdict": "ALIVE", "detail": base + (f" | balance: {bal}" if bal else " | balance: unknown"),
+                        "status": st}
+            verdict = "ALIVE_WITH_BALANCE" if credit else "ALIVE_ZERO_BALANCE"
+            return {"verdict": verdict, "detail": f"{base} | balance: {bal}", "status": st}
         if 200 <= stn < 300:
             return {"verdict": "UNVERIFIED",
                     "detail": "endpoint does NOT reject a bogus key — no auth validation (public endpoint); not claimable",
@@ -752,7 +803,10 @@ def md_escape(s: str) -> str:
 def write_reports(out_dir, target, result, redact):
     findings = result["findings"]
     stats = result["stats"]
-    alive = [f for f in findings if f["verified"] and f["verified"]["verdict"] == "ALIVE"]
+    alive = [f for f in findings if f["verified"] and (f["verified"]["verdict"] or "").startswith("ALIVE")]
+    alive_bal = [f for f in alive if f["verified"]["verdict"] == "ALIVE_WITH_BALANCE"]
+    alive_nob = [f for f in alive if f["verified"]["verdict"] == "ALIVE_ZERO_BALANCE"]
+    alive_unk = [f for f in alive if f["verified"]["verdict"] == "ALIVE"]
     dead = [f for f in findings if f["verified"] and f["verified"]["verdict"] == "DEAD"]
     unverified = [f for f in findings if f["verified"] and f["verified"]["verdict"] in ("UNVERIFIED", "NOT_CHECKED")]
     other = [f for f in findings if f["verified"] is None]
@@ -775,21 +829,30 @@ def write_reports(out_dir, target, result, redact):
          f"files={stats['files']} bytes={stats['bytes_scanned']/1e6:.1f}MB archive_entries={stats['archive_entries']} "
          f"duration={stats['duration']:.1f}s truncated={stats.get('truncated_timeout', False) or stats.get('truncated_findings_cap', False) or stats.get('budget_hit', False)}",
          "",
-         f"**Verdicts: ALIVE={len(alive)} DEAD={len(dead)} UNVERIFIED={len(unverified)} NOT-LIVE-CHECKED={len(other)}**",
+         f"**Verdicts: ALIVE_WITH_BALANCE={len(alive_bal)} ALIVE_ZERO_BALANCE={len(alive_nob)} "
+         f"ALIVE(bal-unknown)={len(alive_unk)} DEAD={len(dead)} UNVERIFIED={len(unverified)} NOT-LIVE-CHECKED={len(other)}**",
          ""]
 
     if alive:
-        L += ["## ALIVE — verified live credentials (reportable)", "",
-              "| # | provider | key (FULL) | quota | file:line | introduced | verification |",
-              "|---|----------|------------|-------|-----------|------------|--------------|"]
-        for f in alive:
-            fs = f.get("first_seen") or {}
-            quota = ""
-            if f["rule"] == "openrouter" and "usage=" in f["verified"]["detail"]:
-                quota = f["verified"]["detail"].split("usage=", 1)[1]
-            L.append(f"| {f['id']} | {f['provider']} | `{f['value'] if not redact else f['value_masked']}` | {md_escape(quota)} "
-                     f"| `{md_escape(f['file'])}:{f['line']}` | {fs.get('sha','?')} {fs.get('date','?')} {md_escape(fs.get('author','?'))} "
-                     f"| {md_escape(f['verified']['detail'])} |")
+        if alive_bal:
+            L += ["## ALIVE — WITH BALANCE (validates AND spendable credit — highest priority)", "",
+                  "| # | provider | key (FULL) | balance | file:line | introduced | verification |",
+                  "|---|----------|------------|---------|-----------|------------|--------------|"]
+            for f in alive_bal:
+                fs = f.get("first_seen") or {}
+                L.append(f"| {f['id']} | {f['provider']} | `{f['value'] if not redact else f['value_masked']}` "
+                         f"| {md_escape(f['verified']['detail'].split('balance:',1)[-1])} "
+                         f"| `{md_escape(f['file'])}:{f['line']}` | {fs.get('sha','?')} {fs.get('date','?')} "
+                         f"{md_escape(fs.get('author','?'))} | {md_escape(f['verified']['detail'])} |")
+            L.append("")
+        hdr = ("## ALIVE — validates, NO spendable balance / unknown"
+               if not alive_unk else "## ALIVE — validates (zero balance / balance unknown)")
+        L += [hdr, "",
+              "| # | provider | rule | key (masked) | file:line | provider response |",
+              "|---|----------|------|--------------|-----------|-------------------|"]
+        for f in alive_nob + alive_unk:
+            L.append(f"| {f['id']} | {f['provider']} | {f['rule']} | `{f['value_masked']}` "
+                     f"| `{md_escape(f['file'])}:{f['line']}` | {md_escape(f['verified']['detail'])} |")
         L.append("")
     if dead:
         L += ["## DEAD / revoked — NOT reportable (rotatable only)", "",

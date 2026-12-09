@@ -240,7 +240,7 @@ def aggregate(out_dir: Path, repos: list[str], seed: int, queries) -> dict:
                          "date": fs.get("date", "?"), "detail": (v.get("detail") or "")[:160]})
     from collections import Counter
     by_pv = Counter((r["provider"], r["verdict"]) for r in rows)
-    alive = [r for r in rows if r["verdict"] == "ALIVE"]
+    alive = [r for r in rows if str(r["verdict"]).startswith("ALIVE")]
     summary = {
         "methodology": {"sample_size_target": len(repos), "repos_scanned": scanned,
                         "seed": seed, "queries": queries,
