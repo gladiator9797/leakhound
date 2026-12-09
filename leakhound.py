@@ -49,7 +49,7 @@ import urllib.request
 import zipfile
 from datetime import datetime, timezone
 
-TOOL_VERSION = "1.1.1"
+TOOL_VERSION = "1.2.0"
 UA = f"leakhound/{TOOL_VERSION} (authorized security research; read-only)"
 
 SEV_ORDER = {"CRIT": 4, "HIGH": 3, "MED": 2, "LOW": 1}
@@ -233,6 +233,9 @@ BIG_RX = None
 
 def compile_rules(extra_path=None):
     global BIG_RX
+    # repeat calls (importers, selftests) rebuild from scratch instead of doubling the rules
+    FORMAT_RULES.clear()
+    CONTEXT_RULES.clear()
     rules = list(RULES)
     if extra_path:
         with open(extra_path, "r", encoding="utf-8") as f:
@@ -257,6 +260,7 @@ def compile_rules(extra_path=None):
 
 FILE_RULES_C = []
 def compile_file_rules():
+    FILE_RULES_C.clear()
     for pat, sev, content in FILE_RULES:
         try:
             FILE_RULES_C.append((re.compile(pat), sev, re.compile(content) if content else None, pat))
