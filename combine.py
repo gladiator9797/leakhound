@@ -153,6 +153,21 @@ def main():
         "per_provider": {p: dict(vc) for p, vc in sorted(pv.items())},
     }
 
+    # leak decay — verdict rate by year the key first appeared publicly
+    decay = defaultdict(lambda: {"dead": 0, "alive": 0})
+    for e in keys.values():
+        try:
+            yr = str(e["locations"][0]["date"])[:4]
+        except Exception:
+            continue
+        if str(e["verdict"]).startswith("ALIVE"):
+            decay[yr]["alive"] += 1
+        elif e["verdict"] == "DEAD":
+            decay[yr]["dead"] += 1
+    decay_analysis = {yr: {"dead": v["dead"], "alive": v["alive"],
+                           "dead_rate_pct": round(100.0 * v["dead"] / (v["dead"] + v["alive"]), 1)}
+                      for yr, v in sorted(decay.items()) if v["dead"] + v["alive"] > 0}
+
     out_json = {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "lanes": {l: {"candidate_findings": s["candidates"], "files_with_findings": s["files"],
@@ -162,6 +177,7 @@ def main():
         "verdicts": dict(vrank),
         "alive": alive,
         "partner_analysis": partner_analysis,
+        "leak_decay_by_year": decay_analysis,
         "baseline": {"repos_scanned": len(baseline["repos"]),
                      "repos_with_llm_candidate": len(baseline["repos_with_llm"]),
                      "candidates": baseline["candidates"]},
@@ -193,6 +209,13 @@ def main():
         if a + d == 0:
             continue
         L.append(f"| {p} | {a} | {d} | {round(100.0 * a / (a + d), 2)}% |")
+    if decay_analysis:
+        L += ["", "## Leak decay — dead-rate by year of first public introduction", "",
+              "| year introduced | DEAD | ALIVE* | dead rate |", "|---|---|---|---|"]
+        for yr, d0 in decay_analysis.items():
+            L.append(f"| {yr} | {d0['dead']} | {d0['alive']} | {d0['dead_rate_pct']}% |")
+        L += ["", "(older introductions had more time to be discovered and revoked; "
+              "the curve approximates the discovery/revocation decay of leaked LLM keys.)"]
     if alive:
         L += ["", "## ALIVE keys (masked — full values in restricted findings.json only)", "",
               "| provider | key (masked) | verdict | days public | locations |", "|---|---|---|---|---|"]
