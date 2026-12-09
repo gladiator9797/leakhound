@@ -97,7 +97,7 @@ LLM_RULES = [
     R("qianfan",         "Baidu Qianfan",    "MED",  "CONTEXT", r"\b(bce-v3/ALTAK-[A-Za-z0-9]{15,40}/[A-Za-z0-9+/=]{20,80})\b", kw_any=["qianfan", "baidu", "ernie", "bce"], tier="llm"),
     R("doubao_ark",      "Volcengine Doubao","MED",  "CONTEXT", r"\b([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b", kw_any=["doubao", "volcengine", "ark_api"], tier="llm"),
     R("tencent_secret",  "Tencent Cloud",    "HIGH", "FORMAT", r"\bAKID[A-Za-z0-9]{13,40}\b", tier="llm"),
-    R("ai21",            "AI21 Labs",        "MED",  "CONTEXT", r"\b([A-Za-z0-9]{32})\b", kw_any=["ai21"], tier="llm", hex_fp=True),
+    R("ai21",            "AI21 Labs",        "MED",  "CONTEXT", r"(?i:\bAI21[_\-]?API[_\-]?KEY[\"'\s:=]{1,6}([A-Za-z0-9]{32})\b)", tier="llm"),
     R("supabase_service", "Supabase service_role", "CRIT", "CONTEXT",
       r"\b(eyJ[A-Za-z0-9_\-]{20,}\.eyJ[A-Za-z0-9_\-]{20,}\.[A-Za-z0-9_\-]{20,})\b",
       kw_any=["supabase", "service_role", "anon_key"], tier="llm"),
