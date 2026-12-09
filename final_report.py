@@ -3,7 +3,7 @@
 final_report.py — dissertation-ready study report generator.
 
 Reads leakhound-out/combined.json (produced by combine.py) and renders
-FINAL-REPORT.md with fixed academic structure: abstract, methodology,
+FINAL-REPORT.md with fixed report structure: abstract, methodology,
 results (surface matrix, provider live-rate, partner gap, leak decay,
 baseline prevalence), masked case studies, limitations, disclosure status,
 reproducibility notes. Masked throughout — no key bodies.

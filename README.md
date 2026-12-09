@@ -122,8 +122,8 @@ detection templates) — open PRs against those repos to contribute upstream.
 
 ## Research sweeps (`sweep.py`)
 
-For authorized prevalence studies (e.g. approved academic research on public-code secret sprawl,
-NDSS'19 "How Bad Can It Git?" methodology adapted to LLM keys):
+For authorized prevalence studies of public-code secret sprawl
+(NDSS'19 "How Bad Can It Git?" methodology adapted to LLM keys):
 
 ```bash
 python3 -I sweep.py --out ../leakhound-out/wave1 --sample 120 --workers 4
