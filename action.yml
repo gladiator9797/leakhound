@@ -32,21 +32,21 @@ runs:
         FLAGS=""
         if [ "${{ inputs.verify }}" != "true" ]; then FLAGS="$FLAGS --no-verify"; fi
         python3 -I "${{ github.action_path }}/leakhound.py" "${{ github.workspace }}" \
-          --out "${{ github.workspace }}/.leakhound-report" \
+          --out "${{ github.workspace }}/leakhound-report" \
           --max-total-mb "${{ inputs.max-total-mb }}" $FLAGS
         EXIT=$?
-        ALIVE=$(python3 -c "import json,glob;fs=glob.glob('${{ github.workspace }}/.leakhound-report/findings.json');print(sum(1 for x in json.load(open(fs[0]))['findings'] if str((x.get('verified') or {}).get('verdict','')).startswith('ALIVE')) if fs else 0)" 2>/dev/null || echo 0)
+        ALIVE=$(python3 -c "import json,glob;fs=glob.glob('${{ github.workspace }}/leakhound-report/findings.json');print(sum(1 for x in json.load(open(fs[0]))['findings'] if str((x.get('verified') or {}).get('verdict','')).startswith('ALIVE')) if fs else 0)" 2>/dev/null || echo 0)
         echo "alive=$ALIVE" >> "$GITHUB_OUTPUT"
         exit $EXIT
     - name: upload-sarif
       if: ${{ inputs.upload-sarif == 'true' && always() }}
       uses: github/codeql-action/upload-sarif@v3
       with:
-        sarif_file: ${{ github.workspace }}/.leakhound-report/leakhound.sarif
+        sarif_file: ${{ github.workspace }}/leakhound-report/leakhound.sarif
     - name: upload-report
       if: ${{ always() }}
       uses: actions/upload-artifact@v4
       with:
         name: leakhound-report
-        path: ${{ github.workspace }}/.leakhound-report/
+        path: ${{ github.workspace }}/leakhound-report/
         retention-days: 14
