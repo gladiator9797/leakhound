@@ -84,7 +84,8 @@ def main():
     keys = {}          # (provider, value) -> merged entry
     lane_stats = defaultdict(lambda: {"files": 0, "repos": set(), "candidates": 0,
                                       "verdicts": Counter()})
-    baseline = {"repos": set(), "repos_with_llm": set(), "candidates": 0}
+    baseline = {"repos": set(), "repos_with_llm": set(), "candidates": 0,
+                "repos_with_format": set(), "format_candidates": 0}
 
     for lane, repo, data in load_all(base):
         st = lane_stats[lane]
@@ -98,9 +99,13 @@ def main():
             if f.get("tier") != "llm":
                 continue
             st["candidates"] += 1
+            is_format = f.get("confidence") == "FORMAT" and not f.get("allowlisted")
             if lane == "baseline-random":
                 baseline["candidates"] += 1
                 baseline["repos_with_llm"].add(repo)
+                if is_format:
+                    baseline["format_candidates"] += 1
+                    baseline["repos_with_format"].add(repo)
             verdict = ((f.get("verified") or {}).get("verdict")) or "NOT_CHECKED"
             st["verdicts"][verdict] += 1
             k = (f["provider"], f["value"])
@@ -180,7 +185,9 @@ def main():
         "leak_decay_by_year": decay_analysis,
         "baseline": {"repos_scanned": len(baseline["repos"]),
                      "repos_with_llm_candidate": len(baseline["repos_with_llm"]),
-                     "candidates": baseline["candidates"]},
+                     "candidates": baseline["candidates"],
+                     "repos_with_format_valid_candidate": len(baseline["repos_with_format"]),
+                     "format_valid_candidates": baseline["format_candidates"]},
     }
     (base / "combined.json").write_text(json.dumps(out_json, indent=2, ensure_ascii=False))
 
@@ -225,10 +232,14 @@ def main():
             L.append(f"| {e['provider']} | `{e['mask']}` | {e['verdict']} | {e.get('days_public', '?')} | {locs} |")
     if baseline["repos"]:
         rate = 100.0 * len(baseline["repos_with_llm"]) / max(1, len(baseline["repos"]))
+        frate = 100.0 * len(baseline["repos_with_format"]) / max(1, len(baseline["repos"]))
         L += ["", "## Directed vs baseline (methodology)", "",
               f"- baseline-random (unbiased recently-created repos): "
               f"{len(baseline['repos_with_llm'])}/{len(baseline['repos'])} repos had ≥1 LLM candidate ({rate:.1f}%) "
               f"— candidates: {baseline['candidates']}",
+              f"- format-valid candidates only (allowlist-excluded): "
+              f"{len(baseline['repos_with_format'])}/{len(baseline['repos'])} repos ({frate:.1f}%), "
+              f"{baseline['format_candidates']} candidates",
               "- directed lanes (code-search-derived) are intentionally candidate-enriched; "
               "prevalence claims must use the baseline number, discovery yield uses directed lanes."]
     L += ["", "## Notes", "",
