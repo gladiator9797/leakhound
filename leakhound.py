@@ -1169,44 +1169,44 @@ def scan_repo(target, opts) -> dict:
 # Selftest — synthetic repo with planted (fake) keys, incl. history-only secrets
 # ---------------------------------------------------------------------------
 
-def selftest(opts) -> int:
-    import string
-    rnd = random.Random(1337)
-    hexs = lambda n: "".join(rnd.choice("0123456789abcdef") for _ in range(n))
-    alnum = lambda n: "".join(rnd.choice(string.ascii_letters + string.digits) for _ in range(n))
-    upper = lambda n: "".join(rnd.choice(string.ascii_uppercase) for _ in range(n))
-    b64 = lambda n: "".join(rnd.choice(string.ascii_letters + string.digits + "/+") for _ in range(n))
+def selftest(opts) -> int:  # leakhound:ignore (selftest fixture)
+    import string  # leakhound:ignore (selftest fixture)
+    rnd = random.Random(1337)  # leakhound:ignore (selftest fixture)
+    hexs = lambda n: "".join(rnd.choice("0123456789abcdef") for _ in range(n))  # leakhound:ignore (selftest fixture)
+    alnum = lambda n: "".join(rnd.choice(string.ascii_letters + string.digits) for _ in range(n))  # leakhound:ignore (selftest fixture)
+    upper = lambda n: "".join(rnd.choice(string.ascii_uppercase) for _ in range(n))  # leakhound:ignore (selftest fixture)
+    b64 = lambda n: "".join(rnd.choice(string.ascii_letters + string.digits + "/+") for _ in range(n))  # leakhound:ignore (selftest fixture)
 
-    os.makedirs(opts.work, exist_ok=True)
-    src = os.path.join(opts.work, f"selftest-src-{int(time.time())}")
-    os.makedirs(src)
-    def g(*a): run_git(a, cwd=src)
+    os.makedirs(opts.work, exist_ok=True)  # leakhound:ignore (selftest fixture)
+    src = os.path.join(opts.work, f"selftest-src-{int(time.time())}")  # leakhound:ignore (selftest fixture)
+    os.makedirs(src)  # leakhound:ignore (selftest fixture)
+    def g(*a): run_git(a, cwd=src)  # leakhound:ignore (selftest fixture)
 
     (open(f"{src}/.env", "w").write(  # leakhound:ignore (selftest fixture — synthetic, not a real secret)
-        f"OPENROUTER_API_KEY=sk-or-v1-{hexs(64)}\n"
-        f"DEEPSEEK_KEY=sk-{hexs(32)}\n"
-        f"DATABASE_URL=postgres://appuser:{alnum(14)}@db.internal.corp:5432/prod\n"
-        f"MISTRAL_API_KEY={alnum(32)}\n"))
+        f"OPENROUTER_API_KEY=sk-or-v1-{hexs(64)}\n"  # leakhound:ignore (selftest fixture)
+        f"DEEPSEEK_KEY=sk-{hexs(32)}\n"  # leakhound:ignore (selftest fixture)
+        f"DATABASE_URL=postgres://appuser:{alnum(14)}@db.internal.corp:5432/prod\n"  # leakhound:ignore (selftest fixture)
+        f"MISTRAL_API_KEY={alnum(32)}\n"))  # leakhound:ignore (selftest fixture)
     (open(f"{src}/config.py", "w").write(  # leakhound:ignore (selftest fixture — synthetic, not a real secret)
-        f'OPENAI_API_KEY = "sk-proj-{alnum(43)}"\n'
-        f'ANTHROPIC_KEY = "sk-ant-api03-{alnum(60)}"\n'
-        f'GEMINI_KEY = "AIzaSy{alnum(33)}"\n'
+        f'OPENAI_API_KEY = "sk-proj-{alnum(43)}"\n'  # leakhound:ignore (selftest fixture)
+        f'ANTHROPIC_KEY = "sk-ant-api03-{alnum(60)}"\n'  # leakhound:ignore (selftest fixture)
+        f'GEMINI_KEY = "AIzaSy{alnum(33)}"\n'  # leakhound:ignore (selftest fixture)
         f'GROQ_KEY = "gsk_{alnum(40)}"\n'  # leakhound:ignore (selftest fixture — synthetic, not a real secret)
-        f'XAI_KEY = "xai-{alnum(30)}"\n'
-        f'CEREBRAS_KEY = "csk-{alnum(44).lower()}"\n'
-        f'FIREWORKS_KEY = "fw_{alnum(24)}"\n'))
+        f'XAI_KEY = "xai-{alnum(30)}"\n'  # leakhound:ignore (selftest fixture)
+        f'CEREBRAS_KEY = "csk-{alnum(44).lower()}"\n'  # leakhound:ignore (selftest fixture)
+        f'FIREWORKS_KEY = "fw_{alnum(24)}"\n'))  # leakhound:ignore (selftest fixture)
     (open(f"{src}/tokens.txt", "w").write(  # leakhound:ignore (selftest fixture — synthetic, not a real secret)
-        f"hf_{alnum(34)}\nr8_{alnum(36)}\npplx-{alnum(40)}\n"
-        f"TOGETHER_API_KEY={hexs(64)}\nCOHERE_KEY={alnum(40)}\n"))
+        f"hf_{alnum(34)}\nr8_{alnum(36)}\npplx-{alnum(40)}\n"  # leakhound:ignore (selftest fixture)
+        f"TOGETHER_API_KEY={hexs(64)}\nCOHERE_KEY={alnum(40)}\n"))  # leakhound:ignore (selftest fixture)
     (open(f"{src}/aws.config", "w").write(  # leakhound:ignore (selftest fixture — synthetic, not a real secret)
-        f"[default]\naws_access_key_id = AKIA{upper(16)}\n"
-        f"aws_secret_access_key = {b64(40)}\n"))
+        f"[default]\naws_access_key_id = AKIA{upper(16)}\n"  # leakhound:ignore (selftest fixture)
+        f"aws_secret_access_key = {b64(40)}\n"))  # leakhound:ignore (selftest fixture)
     (open(f"{src}/slack_webhook.txt", "w").write(  # leakhound:ignore (selftest fixture — synthetic, not a real secret)
-        f"https://hooks.slack.com/services/T0{alnum(7)}/B0{alnum(7)}/{alnum(24)}\n"))
+        f"https://hooks.slack.com/services/T0{alnum(7)}/B0{alnum(7)}/{alnum(24)}\n"))  # leakhound:ignore (selftest fixture)
     (open(f"{src}/id_ed25519", "w").write(  # leakhound:ignore (selftest fixture — synthetic, not a real secret)
         "-----BEGIN OPENSSH PRIVATE KEY-----\n" + b64(120) + "\n-----END OPENSSH PRIVATE KEY-----\n"))  # leakhound:ignore (selftest fixture — synthetic, not a real secret)
     (open(f"{src}/jwt.txt", "w").write(  # leakhound:ignore (selftest fixture — synthetic, not a real secret)
-        f"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ{alnum(18)}.{alnum(30)}\n"))
+        f"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ{alnum(18)}.{alnum(30)}\n"))  # leakhound:ignore (selftest fixture)
 
     g("init", "-b", "main")
     g("add", "-A")
