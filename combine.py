@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""
+combine.py — aggregate ALL leakhound lanes into the final research report.
+
+Merges every findings.json under leakhound-out/ (all waves, gists, wikis,
+artifacts, issues, npm, baseline, dork batches), deduplicates identical
+(provider, value) pairs across lanes, resolves verdicts by strictness, and
+emits the masked COMBINED-SUMMARY.md + combined.json for the dissertation.
+
+Run anytime:  python3 -I combine.py [--base /path/to/leakhound-out]
+"""
+
+from __future__ import annotations
+
+import argparse
+import glob
+import json
+import os
+from collections import Counter, defaultdict
+from datetime import datetime, timezone
+from pathlib import Path
+
+LANE_OF = {
+    "wave1": "history-directed", "wave2": "history-directed",
+    "wave3": "history+prs-directed", "wave5-wiki": "wiki",
+    "wave6-artifacts": "artifacts+logs", "wave7-issues": "issues",
+    "wave8-baseline": "baseline-random", "wave9-npm": "npm",
+}
+
+VERDICT_RANK = {
+    "ALIVE_WITH_BALANCE": 6, "ALIVE_ZERO_BALANCE": 5, "ALIVE": 4,
+    "DEAD": 3, "UNVERIFIED": 2, "NOT_CHECKED": 1,
+}
+
+
+def mask(v: str) -> str:
+    return (v[:6] + "…" + v[-4:]) if len(v) > 12 else v[:2] + "…"
+
+
+def lane_of(path: str) -> str:
+    parts = path.replace("\\", "/").split("/")
+    for i, p in enumerate(parts):
+        if p == "leakhound-out" and i + 1 < len(parts):
+            nxt = parts[i + 1]
+            if nxt in LANE_OF:
+                return LANE_OF[nxt]
+            if nxt.startswith("sweep"):
+                return "demo-sweep"
+            if nxt in ("dork", "dork2"):
+                return "dork-repos"
+            return "demo-repos"
+    return "unknown"
+
+
+def load_all(base: Path):
+    """Yield (lane, repo_label, data) for every findings.json under base."""
+    patterns = [str(base / "*" / "findings.json"), str(base / "*" / "*" / "findings.json")]
+    seen = set()
+    for pat in patterns:
+        for fj in sorted(glob.glob(pat)):
+            if fj in seen:
+                continue
+            seen.add(fj)
+            try:
+                data = json.loads(open(fj, encoding="utf-8").read())
+            except Exception:
+                continue
+            lane = lane_of(fj)
+            repo = data.get("target", {}).get("url", fj)
+            if "github.com/" in repo and "gist" not in repo:
+                repo = repo.split("github.com/")[1].replace(".git", "")
+            yield lane, repo, data
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--base", default="leakhound-out")
+    args = ap.parse_args()
+    base = Path(args.base).resolve()
+
+    keys = {}          # (provider, value) -> merged entry
+    lane_stats = defaultdict(lambda: {"files": 0, "repos": set(), "candidates": 0,
+                                      "verdicts": Counter()})
+    baseline = {"repos": set(), "repos_with_llm": set(), "candidates": 0}
+
+    for lane, repo, data in load_all(base):
+        st = lane_stats[lane]
+        findings = data.get("findings", [])
+        if findings:
+            st["files"] += 1
+            st["repos"].add(repo)
+        if lane == "baseline-random":
+            baseline["repos"].add(repo)
+        for f in findings:
+            if f.get("tier") != "llm":
+                continue
+            st["candidates"] += 1
+            if lane == "baseline-random":
+                baseline["candidates"] += 1
+                baseline["repos_with_llm"].add(repo)
+            verdict = ((f.get("verified") or {}).get("verdict")) or "NOT_CHECKED"
+            st["verdicts"][verdict] += 1
+            k = (f["provider"], f["value"])
+            e = keys.get(k)
+            if e is None:
+                e = keys[k] = {"provider": f["provider"], "rule": f["rule"], "value": f["value"],
+                               "mask": f.get("value_masked") or mask(f["value"]),
+                               "verdict": verdict, "detail": (f.get("verified") or {}).get("detail", ""),
+                               "locations": []}
+            else:
+                if VERDICT_RANK.get(verdict, 0) > VERDICT_RANK.get(e["verdict"], 0):
+                    e["verdict"], e["detail"] = verdict, (f.get("verified") or {}).get("detail", e["detail"])
+            e["locations"].append({"lane": lane, "repo": repo, "file": f["file"],
+                                   "line": f["line"], "commit": (f.get("first_seen") or {}).get("sha", "?"),
+                                   "date": (f.get("first_seen") or {}).get("date", "?")})
+
+    alive = [e for e in keys.values() if str(e["verdict"]).startswith("ALIVE")]
+    vrank = Counter()
+    for e in keys.values():
+        vrank[e["verdict"]] += 1
+
+    out_json = {
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "lanes": {l: {"candidate_findings": s["candidates"], "files_with_findings": s["files"],
+                      "repos": sorted(s["repos"]), "verdicts": dict(s["verdicts"])}
+                  for l, s in sorted(lane_stats.items())},
+        "distinct_keys": len(keys),
+        "verdicts": dict(vrank),
+        "alive": alive,
+        "baseline": {"repos_scanned": len(baseline["repos"]),
+                     "repos_with_llm_candidate": len(baseline["repos_with_llm"]),
+                     "candidates": baseline["candidates"]},
+    }
+    (base / "combined.json").write_text(json.dumps(out_json, indent=2, ensure_ascii=False))
+
+    L = ["# COMBINED leakhound study — all lanes (MASKED)", "",
+         f"generated: {out_json['generated_at']}", "",
+         f"- Distinct LLM keys: **{len(keys)}** | verdicts: {dict(vrank)}",
+         f"- ALIVE*: **{len(alive)}** (WITH_BALANCE / ZERO_BALANCE / unknown-balance)",
+         "", "## Surface × verdict matrix", "",
+         "| lane | candidates | files | repos | " + " | ".join(name for name, _ in sorted(VERDICT_RANK.items(), key=lambda x: -x[1])) + " |",
+         "|---|---|---|---|" + "---|" * len(VERDICT_RANK)]
+    order = [" | ".join([l, str(s["candidates"]), str(s["files"]), str(len(s["repos"]))] +
+                        [str(s["verdicts"].get(v, 0)) for v, _ in sorted(VERDICT_RANK.items(), key=lambda x: -x[1])])
+             for l, s in sorted(lane_stats.items())]
+    for row in order:
+        L.append("| " + row + " |")
+    if alive:
+        L += ["", "## ALIVE keys (masked — full values in restricted findings.json only)", "",
+              "| provider | key (masked) | verdict | locations |", "|---|---|---|---|"]
+        for e in sorted(alive, key=lambda x: VERDICT_RANK.get(x["verdict"], 0), reverse=True):
+            locs = "; ".join(f"{l['repo']} `{l['file']}:{l['line']}` ({l['lane']}, {l['date'][:10]})"
+                             for l in e["locations"][:4])
+            L.append(f"| {e['provider']} | `{e['mask']}` | {e['verdict']} | {locs} |")
+    if baseline["repos"]:
+        rate = 100.0 * len(baseline["repos_with_llm"]) / max(1, len(baseline["repos"]))
+        L += ["", "## Directed vs baseline (methodology)", "",
+              f"- baseline-random (unbiased recently-created repos): "
+              f"{len(baseline['repos_with_llm'])}/{len(baseline['repos'])} repos had ≥1 LLM candidate ({rate:.1f}%) "
+              f"— candidates: {baseline['candidates']}",
+              "- directed lanes (code-search-derived) are intentionally candidate-enriched; "
+              "prevalence claims must use the baseline number, discovery yield uses directed lanes."]
+    L += ["", "## Notes", "",
+          "- Verification read-only + mutated bogus-value control; ALIVE requires contrast.",
+          "- Full key values live ONLY in per-lane findings.json (restricted dataset).",
+          "- Regenerate after each wave: `python3 -I combine.py`."]
+    (base / "COMBINED-SUMMARY.md").write_text("\n".join(L))
+    print(f"[combine] lanes={len(lane_stats)} distinct_keys={len(keys)} alive={len(alive)}")
+    print(f"[combine] wrote {base/'COMBINED-SUMMARY.md'} + {base/'combined.json'}")
+
+if __name__ == "__main__":
+    main()

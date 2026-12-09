@@ -352,6 +352,64 @@ def harvest_npm(out_dir: Path, per_keyword=8, cap_mb=20) -> list[str]:
     (out_dir / "npm_files.txt").write_text("\n".join(files))
     return files
 
+def harvest_hf(out_dir: Path, per_kw=6, max_files_per_ds=3, cap_mb=5) -> list[str]:
+    """HuggingFace public datasets: conversation dumps / config dumps uploaded as 'data'.
+    Raw file access needs no auth for public datasets."""
+    import urllib.parse
+    import urllib.request
+    KW = ["chatgpt-conversations", "openai-config", "api-keys", "credentials", "llm-logs", "env-file"]
+    hdir = out_dir / "hf"
+    hdir.mkdir(parents=True, exist_ok=True)
+
+    def get_json(u):
+        with urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": "leakhound-sweep/1.0"}), timeout=30) as r:
+            return json.loads(r.read().decode())
+
+    files = []
+    for kw in KW:
+        try:
+            hits = get_json("https://huggingface.co/api/datasets?search=" + urllib.parse.quote(kw)
+                            + f"&limit={per_kw}&sort=downloads")
+        except Exception as e:
+            print(f"[sweep] hf search {kw!r}: {e}", flush=True)
+            time.sleep(3)
+            continue
+        for ds in hits:
+            dsid = ds.get("id")
+            if not dsid:
+                continue
+            try:
+                tree = get_json(f"https://huggingface.co/api/datasets/{dsid}/tree/main")
+            except Exception:
+                continue
+            n = 0
+            for ent in tree:
+                if n >= max_files_per_ds:
+                    break
+                path, size = ent.get("path", ""), int(ent.get("size") or 0)
+                if ent.get("type") != "file" or size > cap_mb * 1024 * 1024:
+                    continue
+                if not path.lower().endswith((".json", ".jsonl", ".txt", ".csv", ".md",
+                                              ".env", ".yaml", ".yml", ".py", ".js")):
+                    continue
+                dest = hdir / (dsid.replace("/", "--") + "--" + path.replace("/", "__"))
+                if not dest.exists():
+                    try:
+                        with urllib.request.urlopen(urllib.request.Request(
+                                f"https://huggingface.co/datasets/{dsid}/raw/main/{urllib.parse.quote(path)}",
+                                headers={"User-Agent": "leakhound-sweep/1.0"}), timeout=60) as r:
+                            dest.write_bytes(r.read())
+                    except Exception:
+                        continue
+                if dest.exists() and dest.stat().st_size > 64:
+                    files.append(str(dest))
+                    n += 1
+            time.sleep(0.4)
+        print(f"[sweep] hf kw {kw!r}: total files {len(files)}", flush=True)
+        time.sleep(1.0)
+    (out_dir / "hf_files.txt").write_text("\n".join(files))
+    return files
+
 def repo_meta_graphql(names: list[str]) -> dict[str, dict]:
     """Batched metadata via GraphQL aliases — 80 repos/request instead of 600 REST calls
     (REST secondary rate limits trigger around sustained ~5 rps and cascade-fail)."""
@@ -515,8 +573,8 @@ def main():
                     help="deep dive: also fetch GitHub PR head refs (refs/pull/*) per repo")
     ap.add_argument("--also-wiki", action="store_true",
                     help="deep dive: also scan each repo's <repo>.wiki.git")
-    ap.add_argument("--surface", choices=["code", "gists", "artifacts", "issues", "recent", "npm"], default="code",
-                    help="gists | artifacts (release+actions+logs) | issues (bodies) | recent (unbiased baseline) | npm (tarballs)")
+    ap.add_argument("--surface", choices=["code", "gists", "artifacts", "issues", "recent", "npm", "hf"], default="code",
+                    help="gists | artifacts (release+actions+logs) | issues (bodies) | recent (unbiased baseline) | npm (tarballs) | hf (datasets)")
     ap.add_argument("--gist-pages", type=int, default=3)
     ap.add_argument("--artifacts-repos", help="repos file to mine for release assets + Actions artifacts")
     ap.add_argument("--recent-since", default="2026-11-20", help="baseline sample: repos created after this date")
@@ -553,6 +611,9 @@ def main():
     elif args.surface == "npm":
         pick = harvest_npm(out_dir, per_keyword=8)
         seed_note = f"npm_tarballs={len(pick)}"
+    elif args.surface == "hf":
+        pick = harvest_hf(out_dir, per_kw=6)
+        seed_note = f"hf_files={len(pick)}"
     elif args.pool_file:
         pool = [l.strip() for l in open(args.pool_file) if l.strip() and not l.startswith("#")]
         print(f"[sweep] pool reused from {args.pool_file}: {len(pool)} repos", flush=True)
@@ -580,7 +641,7 @@ def main():
 
     results = []
     with ThreadPoolExecutor(max_workers=args.workers) as ex:
-        if args.surface in ("artifacts", "issues", "npm"):  # pick = local file paths
+        if args.surface in ("artifacts", "issues", "npm", "hf"):  # pick = local file paths
             futs = {ex.submit(scan_file, r, out_dir, args.timeout, args.verify_delay): r for r in pick}
         else:
             futs = {ex.submit(scan_repo, r["full_name"] if isinstance(r, dict) else r,
