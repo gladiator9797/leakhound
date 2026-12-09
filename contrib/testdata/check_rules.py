@@ -31,27 +31,27 @@ UP = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
 # (rule id, line) — every value is a placeholder built from HEX / UP
 POSITIVE = [
-    ("openrouter-api-key", f"OPENROUTER_API_KEY=sk-or-v1-{HEX * 4}"),
-    ("zhipu-glm-api-key", f'ZHIPUAI_API_KEY="{HEX * 2}.{UP[:16]}"'),
-    ("cerebras-api-key", f"CEREBRAS_API_KEY=csk-{HEX}{UP.lower()}{HEX}"),
-    ("fireworks-api-key", f"FIREWORKS_API_KEY=fw_{HEX}{UP.lower()[:8]}"),
-    ("xai-api-key", f"XAI_API_KEY=xai-{HEX}{UP.lower()[:8]}"),
-    ("tencent-cloud-secret-id", f"tencent_secret_id = AKID{HEX}"),
-    ("anyscale-endpoint-secret", f"ANYSCALE_ENDPOINT_SECRET=esecret_{HEX}"),
-    ("deepseek-api-key", f'DEEPSEEK_API_KEY = "sk-{HEX * 2}"'),
-    ("moonshot-api-key", f'MoonShot_key = "sk-{UP}{HEX[:6]}"'),
-    ("dashscope-api-key", f'DASHSCOPE_API_KEY="sk-{UP}{HEX[:6]}"'),
-    ("together-api-key", f"TOGETHER_API_KEY={HEX * 4}"),
+    ("openrouter-api-key", f"OPENROUTER_API_KEY=sk-or-v1-{HEX * 4}"),  # leakhound:ignore (placeholder template)
+    ("zhipu-glm-api-key", f'ZHIPUAI_API_KEY="{HEX * 2}.{UP[:16]}"'),  # leakhound:ignore (placeholder template)
+    ("cerebras-api-key", f"CEREBRAS_API_KEY=csk-{HEX}{UP.lower()}{HEX}"),  # leakhound:ignore (placeholder template)
+    ("fireworks-api-key", f"FIREWORKS_API_KEY=fw_{HEX}{UP.lower()[:8]}"),  # leakhound:ignore (placeholder template)
+    ("xai-api-key", f"XAI_API_KEY=xai-{HEX}{UP.lower()[:8]}"),  # leakhound:ignore (placeholder template)
+    ("tencent-cloud-secret-id", f"tencent_secret_id = AKID{HEX}"),  # leakhound:ignore (placeholder template)
+    ("anyscale-endpoint-secret", f"ANYSCALE_ENDPOINT_SECRET=esecret_{HEX}"),  # leakhound:ignore (placeholder template)
+    ("deepseek-api-key", f'DEEPSEEK_API_KEY = "sk-{HEX * 2}"'),  # leakhound:ignore (placeholder template)
+    ("moonshot-api-key", f'MoonShot_key = "sk-{UP}{HEX[:6]}"'),  # leakhound:ignore (placeholder template)
+    ("dashscope-api-key", f'DASHSCOPE_API_KEY="sk-{UP}{HEX[:6]}"'),  # leakhound:ignore (placeholder template)
+    ("together-api-key", f"TOGETHER_API_KEY={HEX * 4}"),  # leakhound:ignore (placeholder template)
 ]
 # (why it must stay quiet, line)
 NEGATIVE = [
     ("a legacy OpenAI key under its own name: the Moonshot shape must not claim it",
-     f"OPENAI_API_KEY=sk-{UP}{HEX}"),
+     f"OPENAI_API_KEY=sk-{UP}{HEX}"),  # leakhound:ignore (placeholder template)
     ("a lockfile digest on a line that mentions together: why together is key-name anchored",
-     f"sha256:{HEX * 4}  # together"),
+     f"sha256:{HEX * 4}  # together"),  # leakhound:ignore (placeholder template)
     ("provider-shaped bodies under another provider's variable name",
-     f'OTHER_PROVIDER_API_KEY="sk-{UP}{HEX[:6]}"'),
-    ("", f'SOME_OTHER_API_KEY="sk-{HEX * 2}"'),
+     f'OTHER_PROVIDER_API_KEY="sk-{UP}{HEX[:6]}"'),  # leakhound:ignore (placeholder template)
+    ("", f'SOME_OTHER_API_KEY="sk-{HEX * 2}"'),  # leakhound:ignore (placeholder template)
 ]
 
 

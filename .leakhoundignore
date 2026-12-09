@@ -1,0 +1,10 @@
+# leakhound's own history: commits made before the inline `leakhound:ignore`
+# marker existed planted synthetic selftest fixtures in leakhound.py, and the
+# rule generator in contrib/ testdata had no marker either. History is
+# immutable, so those rules are retired for those two files. New fixtures carry
+# the inline marker instead; every other rule still applies.
+entropy_generic:leakhound.py
+db_uri_creds:leakhound.py
+private_key:leakhound.py  # leakhound:ignore (the rule name itself trips generic_env_secret)
+generic_env_secret:leakhound.py  # leakhound:ignore (same)
+entropy_generic:contrib/testdata/check_rules.py

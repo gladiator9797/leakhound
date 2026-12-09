@@ -49,7 +49,7 @@ import urllib.request
 import zipfile
 from datetime import datetime, timezone
 
-TOOL_VERSION = "1.2.0"
+TOOL_VERSION = "1.2.1"
 UA = f"leakhound/{TOOL_VERSION} (authorized security research; read-only)"
 
 SEV_ORDER = {"CRIT": 4, "HIGH": 3, "MED": 2, "LOW": 1}
@@ -195,7 +195,7 @@ ALLOWLIST_RX = re.compile(
 ENTROPY_KW = ("password", "passwd", "pwd", "secret", "token", "api_key", "apikey",
               "api-key", "auth", "credential", "private_key", "access_key",
               "signing", "bearer", "authorization")
-ENTROPY_TOKEN_RX = re.compile(r"[A-Za-z0-9+/\-_=.]{20,200}")
+ENTROPY_TOKEN_RX = re.compile(r"[A-Za-z0-9+/\-_=.]{20,200}")  # leakhound:ignore (regex source, not a secret)
 
 FILE_RULES = [
     (r"(^|/)\.env(\.[^/]*)?$",                            "HIGH", r"="),
@@ -266,6 +266,38 @@ def compile_file_rules():
             FILE_RULES_C.append((re.compile(pat), sev, re.compile(content) if content else None, pat))
         except re.error:
             pass
+
+# ---------------------------------------------------------------------------
+# Suppression file — `.leakhoundignore` (like .gitleaksignore)
+# ---------------------------------------------------------------------------
+
+IGNORE_FILE = ".leakhoundignore"
+
+def parse_ignore(text: str) -> list:
+    """One entry per line: `path`, `rule:path`, `rule:path:line`, or a
+    directory (`path/`). A trailing `# comment` is ignored. For fixtures a
+    repository cannot scrub out of its own history; a single line takes the
+    inline `leakhound:ignore` marker instead."""
+    out = []
+    for raw in text.splitlines():
+        e = re.split(r"\s+#", raw.strip(), maxsplit=1)[0].strip()
+        if not e or e.startswith("#"):
+            continue
+        parts = e.split(":")
+        if parts[0] == "filename" and len(parts) >= 3:  # filename-rule ids carry a colon
+            parts = ["filename:" + parts[1]] + parts[2:]
+        if len(parts) == 1:
+            out.append((None, parts[0], None))
+        elif len(parts) == 2:
+            out.append((parts[0], parts[1], None))
+        elif len(parts) == 3 and parts[2].isdigit():
+            out.append((parts[0], parts[1], int(parts[2])))
+    return out
+
+def load_ignore(repo: str) -> list:
+    """Entries of the `.leakhoundignore` blob at the repository HEAD."""
+    p = run_git(["show", f"HEAD:{IGNORE_FILE}"], cwd=repo, check=False, timeout=30)
+    return parse_ignore(p.stdout.decode(errors="replace")) if p.returncode == 0 else []
 
 # ---------------------------------------------------------------------------
 # Hardened git plumbing
@@ -505,9 +537,23 @@ class Scanner:
         self.findings = []
         self._seen_spans = set()
         self._seen_vals = set()
+        self.ignored = []  # (rule|None, path, line|None) from .leakhoundignore
+
+    def _suppressed(self, rule_id, file, line_no) -> bool:
+        for rule, path, line in self.ignored:
+            if (rule is None or rule == rule_id) and (line is None or line == line_no):
+                if path.endswith("/"):
+                    if file.startswith(path):
+                        return True
+                elif path == file or path == file.lstrip("./"):
+                    return True
+        return False
 
     def _add(self, *, rule_id, provider, tier, sev, conf, file, line_no, value,
              snippet, blob_sha=None, note=None):
+        if self._suppressed(rule_id, file, line_no):
+            self.stats["suppressed_by_ignore_file"] = self.stats.get("suppressed_by_ignore_file", 0) + 1
+            return
         if len(self.findings) >= self.opts.max_findings:
             self.stats["truncated_findings_cap"] = True
             return
@@ -1132,6 +1178,9 @@ def scan_repo(target, opts) -> dict:
     repo = bare_clone(target, opts.work, include_prs=opts.include_prs)
     print(f"[leakhound] bare clone ok (no checkout — nothing executed)")
     scanner = Scanner(opts, stats)
+    scanner.ignored = load_ignore(repo)
+    if scanner.ignored:
+        print(f"[leakhound] {IGNORE_FILE}: {len(scanner.ignored)} suppression entries (repository HEAD)")
 
     def scan_one_git(r, prefix=""):
         def on_blob(sha, path, data):
@@ -1267,6 +1316,17 @@ def selftest(opts) -> int:  # leakhound:ignore (selftest fixture)
     (open(f"{src}/jwt.txt", "w").write(  # leakhound:ignore (selftest fixture — synthetic, not a real secret)
         f"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ{alnum(18)}.{alnum(30)}\n"))  # leakhound:ignore (selftest fixture)
 
+    # .leakhoundignore: rule:path, rule:path:line and directory entries
+    sup_groq, sup_xai, sup_fw = "gsk_" + alnum(40), "xai-" + alnum(30), "fw_" + alnum(24)  # leakhound:ignore (selftest fixture — synthetic, not a real secret)
+    os.makedirs(f"{src}/fixture")  # leakhound:ignore (selftest fixture)
+    (open(f"{src}/suppressed.txt", "w").write(f"{sup_groq}\n{sup_xai}\n"))  # leakhound:ignore (selftest fixture — synthetic, not a real secret)
+    (open(f"{src}/fixture/extra.txt", "w").write(f"{sup_fw}\n"))  # leakhound:ignore (selftest fixture — synthetic, not a real secret)
+    (open(f"{src}/{IGNORE_FILE}", "w").write(  # leakhound:ignore (selftest fixture)
+        "# rule:path, rule:path:line, and a directory entry\n"  # leakhound:ignore (selftest fixture)
+        "groq:suppressed.txt\n"  # leakhound:ignore (selftest fixture)
+        "xai:suppressed.txt:2\n"  # leakhound:ignore (selftest fixture)
+        "fixture/\n"))  # leakhound:ignore (selftest fixture)
+
     g("init", "-b", "main")
     g("add", "-A")
     g("-c", "user.name=leakhound-selftest", "-c", "user.email=selftest@localhost",
@@ -1301,13 +1361,17 @@ def selftest(opts) -> int:  # leakhound:ignore (selftest fixture)
     wrong_commit = [f for f in with_blob if f.get("first_seen") and
                     f["first_seen"]["sha"] != (c2 if f["blob_sha"] == v2 else c1)]
     attrib_ok = bool(with_blob) and not unattributed and not wrong_commit
+    values = {f["value"] for f in result["findings"]}
+    ignore_ok = not ({sup_groq, sup_xai, sup_fw} & values) and result["stats"].get("suppressed_by_ignore_file", 0) >= 3
     print(f"[selftest] rules hit: {len(found)}  deleted-file history recovery: {'OK' if deleted_ok else 'FAIL'}  "
           f"first-seen attribution: {'OK' if attrib_ok else 'FAIL'} ({len(with_blob)} blobs, "
-          f"{len(unattributed)} unattributed, {len(wrong_commit)} wrong commit)")
+          f"{len(unattributed)} unattributed, {len(wrong_commit)} wrong commit)  "
+          f"ignore file: {'OK' if ignore_ok else 'FAIL'}")
     print(f"[selftest] verify verdicts: alive={len(alive)} dead={len(dead)} "
           f"unverified={sum(1 for f in result['findings'] if f['verified'] and f['verified']['verdict']=='UNVERIFIED')}")
-    if missing or not deleted_ok or not attrib_ok:
-        print(f"[selftest] FAIL — missing rules: {missing}  deleted_ok={deleted_ok}  attribution_ok={attrib_ok}")
+    if missing or not deleted_ok or not attrib_ok or not ignore_ok:
+        print(f"[selftest] FAIL — missing rules: {missing}  deleted_ok={deleted_ok}  "
+              f"attribution_ok={attrib_ok}  ignore_ok={ignore_ok}")
         return 3
     print("[selftest] PASS")
     return 0
@@ -1370,6 +1434,9 @@ def main(argv=None):
                  "skipped_oversize": 0, "archive_entries": 0, "duration": 0.0}
         t0 = time.monotonic()
         scanner = Scanner(args, stats)
+        ig = os.path.join(os.path.dirname(p), IGNORE_FILE)  # sibling of the scanned file
+        if os.path.isfile(ig):
+            scanner.ignored = parse_ignore(open(ig, encoding="utf-8").read())
         data = open(p, "rb").read(200 * 1024 * 1024)
         scanner.scan_blob(os.path.basename(p), data, None)
         stats["duration"] = time.monotonic() - t0

@@ -88,6 +88,12 @@ claimed alive.
 `password/secret/token` assignments. A placeholder denylist (`${VAR}`, `xxxx`, `<your-key>`,
 `example`, `changeme`, …) downgrades template/demo values to low-confidence and skips verification.
 
+**Suppression.** A line ending in `# leakhound:ignore` is skipped (like `gitleaks:allow`). For
+fixtures a repository cannot scrub out of its own history, a `.leakhoundignore` file at the
+repository HEAD lists one entry per line — `path`, `rule:path`, `rule:path:line`, or a directory
+(`tests/fixtures/`) — and applies to every commit. This repository ships one for the synthetic
+selftest fixtures its early commits planted.
+
 ## Responsible use
 
 Use only against repositories you are authorized to audit (your org, an engagement's scope, or a
@@ -128,7 +134,7 @@ Every run writes `leakhound.sarif` (SARIF 2.1.0) — drop-in for GitHub code sca
 **Use as a GitHub Action** (any repo):
 
 ```yaml
-- uses: gladiator9797/leakhound@v1.2.0
+- uses: gladiator9797/leakhound@v1.2.1
   with:
     verify: 'true'        # read-only liveness check + bogus-value control
     upload-sarif: 'true'
