@@ -729,6 +729,8 @@ DEAD_STATUSES = {401, 403, 404}
 BALANCE_CHECKS = {
     "deepseek":    lambda v: http("https://api.deepseek.com/user/balance", headers=bearer(v)),
     "siliconflow": lambda v: http("https://api.siliconflow.cn/v1/user/info", headers=bearer(v)),
+    "moonshot":    lambda v: http("https://api.moonshot.cn/v1/users/me/balance", headers=bearer(v)),
+    "zhipu":       lambda v: http("https://open.bigmodel.cn/api/monitor/usage", headers=bearer(v)),
 }
 
 def _fnum(s):
@@ -768,6 +770,19 @@ def check_balance(verify_id: str, value: str, pos_body: bytes):
     if verify_id == "siliconflow":
         tot = _fnum(j.get("totalBalance"))
         return (tot or 0) > 0, f"{tot if tot is not None else j.get('balance')} CNY"
+    if verify_id == "moonshot":
+        j2 = j.get("data", j)
+        ab = _fnum(j2.get("available_balance"))
+        if ab is None:
+            return None, None
+        return ab > 0, f"available_balance={ab} (voucher={j2.get('voucher_balance')}, cash={j2.get('cash_balance')})"
+    if verify_id == "zhipu":
+        raw = body.decode(errors="replace")
+        m = re.search(r'(?:balance|quota|remain\w*|total)[\"\':\s]{0,4}([0-9][0-9.,]*)', raw, re.IGNORECASE)
+        if not m:
+            return None, f"usage endpoint reachable, no balance field parsed: {raw[:120]}"
+        val = _fnum(m.group(1))
+        return (val or 0) > 0, f"~{m.group(1)} (field: {m.group(0)[:44]})"
     return None, None
 
 # Some providers return HTTP 200 with an in-body error contract (e.g. Slack {"ok":false}).
