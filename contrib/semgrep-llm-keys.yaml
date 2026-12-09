@@ -1,0 +1,120 @@
+# Proposed upstream contribution for semgrep/semgrep-rules (Secrets ruleset)
+# -------------------------------------------------------------------------
+# LLM provider API keys under-covered upstream, proposed from a measurement
+# study (leakhound, 2026-12): 0.0% live rate for GitHub partner-program
+# providers vs 3.47% for non-partner providers. Open as a PR adding these to
+# the `secrets` directory; semgrep will CI-validate each rule's syntax.
+# NOTE: keyword-context rules (deepseek/moonshot/dashscope/together) mirror
+# the `pattern-regex` + comment constraint form; tighten as reviewers prefer.
+
+rules:
+  - id: openrouter-api-key
+    message: OpenRouter API key detected (incl. provisioned virtual key)
+    pattern-regex: \bsk-or-(?:v1|vk1)-[0-9a-f]{64}\b
+    languages: [generic]
+    severity: ERROR
+    metadata:
+      category: security
+      technology: [openrouter]
+      references: ["https://openrouter.ai/docs"]
+
+  - id: zhipu-glm-api-key
+    message: Zhipu GLM API key detected (id.secret pair)
+    pattern-regex: \b[0-9a-f]{32}\.[A-Za-z0-9]{16}\b
+    languages: [generic]
+    severity: WARNING
+    metadata:
+      category: security
+      technology: [zhipu]
+      # constrain manually with pattern-inside near zhipu/bigmodel identifiers
+
+  - id: cerebras-api-key
+    message: Cerebras API key detected
+    pattern-regex: \bcsk-[a-z0-9]{40,60}\b
+    languages: [generic]
+    severity: ERROR
+    metadata:
+      category: security
+      technology: [cerebras]
+
+  - id: fireworks-api-key
+    message: Fireworks AI API key detected
+    pattern-regex: \bfw_[A-Za-z0-9]{16,64}\b
+    languages: [generic]
+    severity: ERROR
+    metadata:
+      category: security
+      technology: [fireworks]
+
+  - id: xai-api-key
+    message: xAI (Grok) API key detected
+    pattern-regex: \bxai-[A-Za-z0-9]{10,}\b
+    languages: [generic]
+    severity: ERROR
+    metadata:
+      category: security
+      technology: [xai]
+
+  - id: tencent-cloud-secret-id
+    message: Tencent Cloud SecretId detected
+    pattern-regex: \bAKID[A-Za-z0-9]{13,40}\b
+    languages: [generic]
+    severity: WARNING
+    metadata:
+      category: security
+      technology: [tencent]
+
+  - id: anyscale-endpoint-secret
+    message: Anyscale endpoint secret detected
+    pattern-regex: \besecret_[A-Za-z0-9_\-]{16,}\b
+    languages: [generic]
+    severity: ERROR
+    metadata:
+      category: security
+      technology: [anyscale]
+
+  - id: perplexity-api-key
+    message: Perplexity API key detected
+    pattern-regex: \bpplx-[A-Za-z0-9]{30,60}\b
+    languages: [generic]
+    severity: ERROR
+    metadata:
+      category: security
+      technology: [perplexity]
+
+  - id: deepseek-api-key
+    message: DeepSeek API key detected
+    pattern-regex: \bsk-[a-f0-9]{32}\b
+    languages: [generic]
+    severity: WARNING
+    metadata:
+      category: security
+      technology: [deepseek]
+      # keyword-gate manually (deepseek nearby) to avoid hex-string collisions
+
+  - id: moonshot-kimi-api-key
+    message: Moonshot (Kimi) API key detected
+    pattern-regex: \bsk-[A-Za-z0-9]{28,48}\b
+    languages: [generic]
+    severity: WARNING
+    metadata:
+      category: security
+      technology: [moonshot]
+
+  - id: dashscope-qwen-api-key
+    message: Alibaba DashScope/Qwen API key detected
+    pattern-regex: \bsk-[a-zA-Z0-9]{32}\b
+    languages: [generic]
+    severity: WARNING
+    metadata:
+      category: security
+      technology: [dashscope, qwen]
+
+  - id: together-api-key
+    message: Together AI API key detected
+    pattern-regex: (?i)TOGETHER[_-]?API[_-]?KEY["'\s:=]{1,6}[0-9a-f]{64}
+    languages: [generic]
+    severity: ERROR
+    metadata:
+      category: security
+      technology: [together]
