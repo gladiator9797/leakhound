@@ -13,6 +13,7 @@ Run anytime:  python3 -I combine.py [--base /path/to/leakhound-out]
 from __future__ import annotations
 
 import argparse
+import sys
 import glob
 import json
 import os
@@ -74,6 +75,49 @@ def load_all(base: Path):
                 repo = repo.split("github.com/")[1].replace(".git", "")
             yield lane, repo, data
 
+
+
+def export_csv(base: Path, lanes, keys_list, alive, pa, decay, bl):
+    """Dissertation-ready tables as CSVs (import directly into LaTeX/Excel)."""
+    import csv
+    tdir = base / "tables"
+    tdir.mkdir(exist_ok=True)
+    with open(tdir / "table1_surface_matrix.csv", "w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["lane", "candidates", "repos", "files"])
+        for l, s in sorted(lanes.items()):
+            w.writerow([l, s.get("candidate_findings", 0), len(s.get("repos", [])), s.get("files_with_findings", 0)])
+    with open(tdir / "table2_verdicts.csv", "w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["lane"] + [v for v, _ in sorted(VERDICT_RANK.items(), key=lambda x: -x[1])])
+        for l, s in sorted(lanes.items()):
+            w.writerow([l] + [s.get("verdicts", {}).get(v, 0) for v, _ in sorted(VERDICT_RANK.items(), key=lambda x: -x[1])])
+    with open(tdir / "table3_provider_liverate.csv", "w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["provider", "alive", "dead", "live_rate_pct"])
+        for p, vc in sorted((pa.get("per_provider") or {}).items()):
+            a = sum(c for vv, c in vc.items() if str(vv).startswith("ALIVE"))
+            d = vc.get("DEAD", 0)
+            if a + d:
+                w.writerow([p, a, d, round(100.0 * a / (a + d), 2)])
+    with open(tdir / "table4_leak_decay.csv", "w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["year_introduced", "dead", "alive", "dead_rate_pct"])
+        for yr, d0 in sorted(decay.items()):
+            w.writerow([yr, d0["dead"], d0["alive"], d0["dead_rate_pct"]])
+    with open(tdir / "table5_alive_masked.csv", "w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["provider", "key_masked", "verdict", "days_public", "first_repo", "first_file", "first_line", "first_commit", "first_date"])
+        for e in alive:
+            l0 = e["locations"][0] if e["locations"] else {}
+            w.writerow([e["provider"], e["mask"], e["verdict"], e.get("days_public", "?"),
+                        l0.get("repo", ""), l0.get("file", ""), l0.get("line", ""),
+                        l0.get("commit", ""), l0.get("date", "")])
+    with open(tdir / "table6_baseline.csv", "w", newline="") as fh:
+        w = csv.writer(fh)
+        for k, v in bl.items():
+            w.writerow([k, v])
+    return tdir
 
 def main():
     ap = argparse.ArgumentParser()
@@ -251,6 +295,11 @@ def main():
           "- Full key values live ONLY in per-lane findings.json (restricted dataset).",
           "- Regenerate after each wave: `python3 -I combine.py`."]
     (base / "COMBINED-SUMMARY.md").write_text("\n".join(L))
+    try:
+        tdir = export_csv(base, lane_stats, list(keys.values()), alive, partner_analysis, decay_analysis, baseline)
+        print(f"[combine] csv tables: {tdir}")
+    except Exception as e:
+        print(f"[combine][warn] csv export failed: {e}", file=sys.stderr)
     print(f"[combine] lanes={len(lane_stats)} distinct_keys={len(keys)} alive={len(alive)}")
     print(f"[combine] wrote {base/'COMBINED-SUMMARY.md'} + {base/'combined.json'}")
 
