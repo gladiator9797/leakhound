@@ -145,6 +145,27 @@ def harvest(out_dir: Path, pages_per_query: int, queries=None) -> list[str]:
     return names
 
 
+def harvest_gists(out_dir: Path, pages: int) -> list[str]:
+    """Public gists as full-URL scan targets — every gist is its own git repo with history."""
+    names = []
+    for page in range(1, pages + 1):
+        d = gh_api_json(["gists/public", "-f", "per_page=100", "-f", f"page={page}"])
+        if not isinstance(d, list):
+            print(f"[sweep] gists page {page}: throttled — backoff", flush=True)
+            time.sleep(20)
+            d = gh_api_json(["gists/public", "-f", "per_page=100", "-f", f"page={page}"])
+            if not isinstance(d, list):
+                break
+        for g in d:
+            if g.get("id"):
+                names.append(f"https://gist.github.com/{g['id']}.git")
+        print(f"[sweep] gists page {page}: +{len(d)} (total {len(names)})", flush=True)
+        if len(d) < 100:
+            break
+        time.sleep(1.5)
+    (out_dir / "gists.txt").write_text("\n".join(names))
+    return names
+
 def repo_meta_graphql(names: list[str]) -> dict[str, dict]:
     """Batched metadata via GraphQL aliases — 80 repos/request instead of 600 REST calls
     (REST secondary rate limits trigger around sustained ~5 rps and cascade-fail)."""
@@ -195,17 +216,24 @@ def pick_sample(pool, cap, size_cap_kb, seed, out_dir: Path) -> list[dict]:
     return ok
 
 
+def safe_name(repo: str) -> str:
+    if "gist.github.com/" in repo:
+        return "gist-" + repo.split("gist.github.com/")[1].replace(".git", "")
+    return repo.replace("/", "-")
+
 def scan_repo(repo: str, out_dir: Path, timeout: int, max_mb: int, delay: float,
-              include_prs: bool = False) -> dict:
-    safe = repo.replace("/", "-")
-    d = out_dir / safe
+              include_prs: bool = False, also_wiki: bool = False) -> dict:
+    target_url = repo if "://" in repo else f"https://github.com/{repo}"
+    d = out_dir / safe_name(repo)
     log = (d / "scan.log")
     d.mkdir(parents=True, exist_ok=True)
-    cmd = [sys.executable, "-I", str(TOOL), f"https://github.com/{repo}",
+    cmd = [sys.executable, "-I", str(TOOL), target_url,
            "--out", str(d), "--timeout", str(timeout), "--max-total-mb", str(max_mb),
            "--verify-delay", str(delay)]
     if include_prs:
         cmd.append("--include-prs")
+    if also_wiki:
+        cmd.append("--also-wiki")
     t0 = time.monotonic()
     with open(log, "w") as lf:
         p = subprocess.run(cmd, stdout=lf, stderr=subprocess.STDOUT, timeout=timeout + 120)
@@ -220,7 +248,7 @@ def aggregate(out_dir: Path, repos: list[str], seed: int, queries) -> dict:
     rows = []
     scanned = 0
     for repo in repos:
-        fj = out_dir / repo.replace("/", "-") / "findings.json"
+        fj = out_dir / safe_name(repo) / "findings.json"
         if not fj.exists():
             continue
         scanned += 1
@@ -228,12 +256,14 @@ def aggregate(out_dir: Path, repos: list[str], seed: int, queries) -> dict:
             data = json.loads(fj.read_text())
         except Exception:
             continue
+        label = ("gist:" + repo.split("gist.github.com/")[1].replace(".git", "")
+                 if "gist.github.com/" in repo else repo)
         for f in data.get("findings", []):
             if f.get("tier") != "llm":
                 continue
             v = (f.get("verified") or {})
             fs = f.get("first_seen") or {}
-            rows.append({"repo": repo, "provider": f["provider"], "rule": f["rule"],
+            rows.append({"repo": label, "provider": f["provider"], "rule": f["rule"],
                          "verdict": v.get("verdict", "NOT_CHECKED"),
                          "severity": f["severity"], "masked": f["value_masked"],
                          "loc": f"{f['file']}:{f['line']}", "commit": fs.get("sha", "?"),
@@ -297,6 +327,11 @@ def main():
                     help="query family (wave2 = extended providers; wave3 = Claude/Kimi/GLM/Qwen/… + cumulative)")
     ap.add_argument("--include-prs", action="store_true",
                     help="deep dive: also fetch GitHub PR head refs (refs/pull/*) per repo")
+    ap.add_argument("--also-wiki", action="store_true",
+                    help="deep dive: also scan each repo's <repo>.wiki.git")
+    ap.add_argument("--surface", choices=["code", "gists"], default="code",
+                    help="gists = scan recent public GitHub gists (each is a git repo)")
+    ap.add_argument("--gist-pages", type=int, default=3)
     ap.add_argument("--exclude-file", help="file with repo names to skip (previous waves, dorks)")
     args = ap.parse_args()
 
@@ -307,6 +342,11 @@ def main():
         repos = [l.strip() for l in open(args.repos_file) if l.strip() and not l.startswith("#")]
         pick = repos[:args.sample]
         seed_note = f"from {args.repos_file}"
+    elif args.surface == "gists":
+        gists = harvest_gists(out_dir, args.gist_pages)
+        rng = random.Random(args.seed)
+        pick = rng.sample(gists, min(len(gists), args.sample))
+        seed_note = f"gists_pool={len(gists)}"
     elif args.pool_file:
         pool = [l.strip() for l in open(args.pool_file) if l.strip() and not l.startswith("#")]
         print(f"[sweep] pool reused from {args.pool_file}: {len(pool)} repos", flush=True)
@@ -336,7 +376,7 @@ def main():
     with ThreadPoolExecutor(max_workers=args.workers) as ex:
         futs = {ex.submit(scan_repo, r["full_name"] if isinstance(r, dict) else r,
                           out_dir, args.timeout, args.max_total_mb, args.verify_delay,
-                          args.include_prs): r
+                          args.include_prs, args.also_wiki): r
                 for r in pick}
         done = 0
         for fut in as_completed(futs):

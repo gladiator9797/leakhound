@@ -67,7 +67,7 @@ def R(id_, provider, sev, conf, rx, kw=None, kw_any=None, tier="classic", verify
 
 # ---- LLM / AI model provider keys (primary focus) ----
 LLM_RULES = [
-    R("openrouter",      "OpenRouter",       "CRIT", "FORMAT", r"\bsk-or-v1-[0-9a-f]{64}\b", tier="llm", verify="openrouter"),
+    R("openrouter",      "OpenRouter",       "CRIT", "FORMAT", r"\bsk-or-(?:v1|vk1)-[0-9a-f]{64}\b", tier="llm", verify="openrouter"),
     R("openai_marked",   "OpenAI",           "CRIT", "FORMAT", r"\bsk-[A-Za-z0-9_\-]{10,}T3BlbkFJ[A-Za-z0-9_\-]{10,}", tier="llm", verify="openai"),
     R("openai_proj",     "OpenAI",           "CRIT", "FORMAT", r"\bsk-proj-[A-Za-z0-9_\-]{40,}", tier="llm", verify="openai"),
     R("anthropic",       "Anthropic",        "CRIT", "FORMAT", r"\bsk-ant-[A-Za-z0-9_\-]{20,}", tier="llm", verify="anthropic"),
@@ -94,6 +94,15 @@ LLM_RULES = [
     R("doubao_ark",      "Volcengine Doubao","MED",  "CONTEXT", r"\b([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b", kw_any=["doubao", "volcengine", "ark_api"], tier="llm"),
     R("tencent_secret",  "Tencent Cloud",    "HIGH", "FORMAT", r"\bAKID[A-Za-z0-9]{13,40}\b", tier="llm"),
     R("ai21",            "AI21 Labs",        "MED",  "CONTEXT", r"\b([A-Za-z0-9]{32})\b", kw_any=["ai21"], tier="llm"),
+    R("supabase_service", "Supabase service_role", "CRIT", "CONTEXT",
+      r"\b(eyJ[A-Za-z0-9_\-]{20,}\.eyJ[A-Za-z0-9_\-]{20,}\.[A-Za-z0-9_\-]{20,})\b",
+      kw_any=["supabase", "service_role", "anon_key"], tier="llm"),
+    R("anyscale",        "Anyscale",         "HIGH", "FORMAT", r"\besecret_[A-Za-z0-9_\-]{16,}\b", tier="llm"),
+    R("azure_openai",    "Azure OpenAI",     "HIGH", "CONTEXT", r"\b([a-f0-9]{32})\b",
+      kw_any=["azureopenai", "azure_openai", "openai_azure", "aoai"], tier="llm"),
+    R("novita",          "Novita AI",        "HIGH", "CONTEXT", r"\b(sk_[A-Za-z0-9]{20,60})\b", kw_any=["novita"], tier="llm"),
+    R("xfyun_spark",     "iFlytek Spark",    "MED",  "CONTEXT", r"\b([a-fA-F0-9]{32})\b",
+      kw_any=["xfyun", "iflytek", "spark_api"], tier="llm"),
     R("generic_llm_sk",  "Unknown LLM-compatible", "MED", "CONTEXT", r"\b(sk-[A-Za-z0-9]{30,60})\b",
       kw_any=["llm", "model", "chat", "completions", "inference", "aiproxy", "oneapi", "new-api"], tier="llm"),
 ]
@@ -911,31 +920,51 @@ def scan_repo(target, opts) -> dict:
     repo = bare_clone(target, opts.work, include_prs=opts.include_prs)
     print(f"[leakhound] bare clone ok (no checkout — nothing executed)")
     scanner = Scanner(opts, stats)
-    obj_cache = {}
 
-    def on_blob(sha, path, data):
-        if deadline and time.monotonic() > deadline:
-            stats["truncated_timeout"] = True
-            return
-        if stats["bytes_scanned"] > opts.max_total_mb * 1_000_000:
-            stats["budget_hit"] = True
-            scanner.scan_filename_only(path, sha)
-            return
-        scanner.scan_blob(path, data, sha)
+    def scan_one_git(r, prefix=""):
+        def on_blob(sha, path, data):
+            if deadline and time.monotonic() > deadline:
+                stats["truncated_timeout"] = True
+                return
+            if stats["bytes_scanned"] > opts.max_total_mb * 1_000_000:
+                stats["budget_hit"] = True
+                scanner.scan_filename_only(prefix + path, sha)
+                return
+            scanner.scan_blob(prefix + path, data, sha)
+        _, obj_path = list_objects(r, opts.max_commits, deadline, stats)
+        stream_blobs(r, obj_path, opts.max_blob_size, deadline, stats, on_blob)
 
-    commits, obj_path = list_objects(repo, opts.max_commits, deadline, stats)
-    stream_blobs(repo, obj_path, opts.max_blob_size, deadline, stats, on_blob)
     head = ""
     try:
         head = run_git(["rev-parse", "HEAD"], cwd=repo, check=False).stdout.decode().strip()
     except Exception:
         pass
 
+    scan_one_git(repo)
     # first-seen attribution for candidate findings only
     shas = {f["blob_sha"] for f in scanner.findings if f["blob_sha"]}
     attr = attribute_commits(repo, shas) if shas else {}
     for f in scanner.findings:
-        f["first_seen"] = attr.get(f["blob_sha"])
+        if f.get("blob_sha") in attr:
+            f["first_seen"] = attr[f["blob_sha"]]
+
+    if opts.also_wiki and target["platform"] in ("github", "gitlab"):
+        try:
+            base = target["url"][:-4] if target["url"].endswith(".git") else target["url"]
+            wtarget = {**target, "url": base + ".wiki.git", "name": target["name"] + "-wiki"}
+            wrepo = bare_clone(wtarget, opts.work)
+            print("[leakhound] wiki lane: scanning <repo>.wiki.git")
+            scan_one_git(wrepo, "WIKI/")
+            wshas = {f["blob_sha"] for f in scanner.findings
+                     if f["blob_sha"] and f["first_seen"] is None}
+            wattr = attribute_commits(wrepo, wshas) if wshas else {}
+            for f in scanner.findings:
+                if f.get("blob_sha") in wattr and f["first_seen"] is None:
+                    f["first_seen"] = wattr[f["blob_sha"]]
+            if not opts.keep:
+                shutil.rmtree(wrepo, ignore_errors=True)
+        except Exception as e:
+            print(f"[leakhound] wiki lane unavailable ({type(e).__name__}) — skipped")
 
     if not opts.keep:
         shutil.rmtree(repo, ignore_errors=True)
@@ -1043,6 +1072,7 @@ def main(argv=None):
     ap.add_argument("--llm-only", action="store_true", help="report only LLM-tier findings")
     ap.add_argument("--no-history", action="store_true", help="placeholder: history is always scanned (bare clone)")
     ap.add_argument("--include-prs", action="store_true", help="also fetch GitHub PR head refs")
+    ap.add_argument("--also-wiki", action="store_true", help="also scan <repo>.wiki.git (the forgotten wiki repo)")
     ap.add_argument("--max-commits", type=int, default=300000)
     ap.add_argument("--max-blob-size", type=int, default=5 * 1024 * 1024)
     ap.add_argument("--max-total-mb", type=int, default=256, help="soft total bytes budget (MB)")
