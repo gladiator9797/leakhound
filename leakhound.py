@@ -425,20 +425,55 @@ def _discard(fh, n: int):
             return
         n -= len(b)
 
-def attribute_commits(repo: str, blob_shas, cap=300):
-    """first_seen = earliest commit containing the blob (--find-object; last line of log)."""
-    out = {}
-    for sha in list(blob_shas)[:cap]:
+def attribute_commits(repo: str, blob_shas, cap=200, timeout=900, max_commits=None):
+    """first_seen = oldest commit containing the blob.
+
+    One history walk (`git log --all --raw`) rather than one walk per blob:
+    the raw diff of every non-merge commit names the blobs it adds or
+    changes, so a single pass attributes the whole candidate set. Blobs the
+    pass leaves unresolved (reachable only through a merge resolution, say)
+    fall back to `--find-object`, capped.
+    """
+    wanted = set(blob_shas)
+    out, found = {}, {}
+    args = ["log", "--all", "--raw", "--no-abbrev", "--no-renames", "--no-ext-diff",
+            "--format=%x1f%H%x1f%aI%x1f%an%x1f%ae"]
+    if max_commits:
+        args.append(f"--max-count={max_commits}")
+    try:
+        p = subprocess.Popen(["git"] + args, cwd=repo, env=GIT_ENV,
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        assert p.stdout is not None
+        head = None
+        for raw in p.stdout:
+            line = raw.decode(errors="replace").rstrip("\n")
+            if line.startswith("\x1f"):
+                head = line[1:].split("\x1f")
+            elif line.startswith(":") and head and len(head) == 4:
+                # ':<oldmode> <newmode> <oldsha> <newsha> <status>\t<path>'
+                fld = line[1:].split()
+                if len(fld) >= 5 and fld[3] in wanted:
+                    found[fld[3]] = head  # log runs newest→oldest: the last write wins
+        p.wait(timeout=timeout)
+    except Exception:
+        try:
+            p.kill()
+        except Exception:
+            pass
+    for sha in list(wanted - set(found))[:cap]:
         try:
             p = run_git(["log", "--all", f"--find-object={sha}",
                          "--format=%H%x1f%aI%x1f%an%x1f%ae", "-n", "2000"],
                         cwd=repo, timeout=120, check=False)
             lines = [l for l in p.stdout.decode(errors="replace").splitlines() if l.strip()]
             if lines:
-                h, d, a, e = lines[-1].split("\x1f")
-                out[sha] = {"sha": h[:12], "date": d, "author": a, "email": e}
+                head = lines[-1].split("\x1f")
+                found[sha] = head
         except Exception:
             continue
+    for sha, h in found.items():
+        if len(h) == 4:
+            out[sha] = {"sha": h[0][:12], "date": h[1], "author": h[2], "email": h[3]}
     return out
 
 # ---------------------------------------------------------------------------
@@ -1147,10 +1182,11 @@ def scan_repo(target, opts) -> dict:
     scan_one_git(repo)
     # first-seen attribution for candidate findings only
     shas = {f["blob_sha"] for f in scanner.findings if f["blob_sha"]}
-    attr = attribute_commits(repo, shas) if shas else {}
+    attr = attribute_commits(repo, shas, max_commits=opts.max_commits) if shas else {}
     for f in scanner.findings:
         if f.get("blob_sha") in attr:
             f["first_seen"] = attr[f["blob_sha"]]
+    stats["attributed_blobs"] = len(attr)
 
     if opts.also_wiki and target["platform"] in ("github", "gitlab"):
         try:
@@ -1232,8 +1268,13 @@ def selftest(opts) -> int:  # leakhound:ignore (selftest fixture)
     g("-c", "user.name=leakhound-selftest", "-c", "user.email=selftest@localhost",
       "commit", "-q", "-m", "seed with creds")
     g("rm", "-q", "aws.config", "slack_webhook.txt")  # leakhound:ignore (selftest fixture — synthetic, not a real secret)
+    (open(f"{src}/tokens.txt", "a").write("NOTE=rotated\n"))  # second blob version, born in commit 2
+    g("add", "-A")
     g("-c", "user.name=leakhound-selftest", "-c", "user.email=selftest@localhost",
       "commit", "-q", "-m", "remove creds (history-only secrets)")
+    c1 = run_git(["rev-parse", "HEAD~1"], cwd=src).stdout.decode().strip()[:12]
+    c2 = run_git(["rev-parse", "HEAD"], cwd=src).stdout.decode().strip()[:12]
+    v2 = run_git(["rev-parse", "HEAD:tokens.txt"], cwd=src).stdout.decode().strip()
 
     opts.out = opts.out or os.path.join(opts.work, f"selftest-out-{int(time.time())}")
     print(f"[selftest] synthetic repo: {src}")
@@ -1250,11 +1291,19 @@ def selftest(opts) -> int:  # leakhound:ignore (selftest fixture)
     deleted_ok = any(f.endswith("aws.config") for f in files) and any(f.endswith("slack_webhook.txt") for f in files)  # leakhound:ignore (selftest fixture — synthetic, not a real secret)
     alive = [f for f in result["findings"] if f["verified"] and f["verified"]["verdict"] == "ALIVE"]
     dead = [f for f in result["findings"] if f["verified"] and f["verified"]["verdict"] == "DEAD"]
-    print(f"[selftest] rules hit: {len(found)}  deleted-file history recovery: {'OK' if deleted_ok else 'FAIL'}")
+    # first_seen: every blob attributed, to the commit that actually introduced it
+    with_blob = [f for f in result["findings"] if f.get("blob_sha")]
+    unattributed = [f for f in with_blob if not f.get("first_seen")]
+    wrong_commit = [f for f in with_blob if f.get("first_seen") and
+                    f["first_seen"]["sha"] != (c2 if f["blob_sha"] == v2 else c1)]
+    attrib_ok = bool(with_blob) and not unattributed and not wrong_commit
+    print(f"[selftest] rules hit: {len(found)}  deleted-file history recovery: {'OK' if deleted_ok else 'FAIL'}  "
+          f"first-seen attribution: {'OK' if attrib_ok else 'FAIL'} ({len(with_blob)} blobs, "
+          f"{len(unattributed)} unattributed, {len(wrong_commit)} wrong commit)")
     print(f"[selftest] verify verdicts: alive={len(alive)} dead={len(dead)} "
           f"unverified={sum(1 for f in result['findings'] if f['verified'] and f['verified']['verdict']=='UNVERIFIED')}")
-    if missing or not deleted_ok:
-        print(f"[selftest] FAIL — missing rules: {missing}")
+    if missing or not deleted_ok or not attrib_ok:
+        print(f"[selftest] FAIL — missing rules: {missing}  deleted_ok={deleted_ok}  attribution_ok={attrib_ok}")
         return 3
     print("[selftest] PASS")
     return 0
@@ -1341,7 +1390,7 @@ def main(argv=None):
         result["findings"] = [f for f in result["findings"] if f["tier"] == "llm"]
     alive_n = write_reports(args.out, target, result, args.redact)
 
-    alive_f = [f for f in result["findings"] if f["verified"] and f["verified"]["verdict"] == "ALIVE"]
+    alive_f = [f for f in result["findings"] if f["verified"] and (f["verified"]["verdict"] or "").startswith("ALIVE")]
     print("\n===== SUMMARY =====")
     for f in alive_f[:20]:
         fs = f.get("first_seen") or {}
