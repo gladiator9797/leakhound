@@ -580,7 +580,7 @@ def main():
 
     results = []
     with ThreadPoolExecutor(max_workers=args.workers) as ex:
-        if args.surface == "artifacts":
+        if args.surface in ("artifacts", "issues", "npm"):  # pick = local file paths
             futs = {ex.submit(scan_file, r, out_dir, args.timeout, args.verify_delay): r for r in pick}
         else:
             futs = {ex.submit(scan_repo, r["full_name"] if isinstance(r, dict) else r,
