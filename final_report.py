@@ -140,7 +140,8 @@ def main():
          f"(`git log --all --raw`, one pass; {attr.get('sidecar_blobs', 0)} blobs restored from "
          f"`{attr.get('sidecar', 'attribution-backfill.json')}`). A first-seen date is known for "
          f"{attr.get('dated_verified_keys', 0)} of {attr.get('dated_verified_keys', 0) + attr.get('undated_verified_keys', 0)} "
-         f"verified keys; the rest sit on surfaces without a commit (commit messages, issue bodies).",
+         f"verified keys; the rest sit on surfaces without a commit (issue and pull-request bodies, "
+         f"Actions run logs, package tarballs).",
          "- **Scope**: tool-validation scans (planted-key test repositories, pilot sweeps) are excluded from "
          f"every total: {', '.join(f'{k}: {x['targets']} targets, {x['distinct_llm_keys']} keys' for k, x in excl.items())}.",
          f"- **Rule re-validation**: stored candidates were re-tested against the released rules "
