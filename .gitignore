@@ -4,3 +4,13 @@ leakhound-work/
 __pycache__/
 *.pyc
 .DS_Store
+
+# belt-and-suspenders: scan artifacts are restricted data (third-party live keys)
+# — never commit them even if moved around
+**/findings.json
+**/combined.json
+**/SUMMARY.md
+**/COMBINED-SUMMARY.md
+**/*.aws-addendum
+**/*.balance-correction-note
+**/scan.log
