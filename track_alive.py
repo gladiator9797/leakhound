@@ -12,7 +12,8 @@ Each observation is ALIVE, REVOKED or INCONCLUSIVE. A key counts as REVOKED only
 when the endpoint demonstrably still validates (it rejects the mutated control)
 and answers the key exactly like an invalid one (401). Network errors, rate
 limits, 404 (endpoint gone) and 403 (possibly a WAF block) are INCONCLUSIVE, so
-an outage is never mistaken for a revocation.
+an outage is never mistaken for a revocation. A dropped request or a rate limit
+is retried once before it is called INCONCLUSIVE.
 
 All read-only. No completions/inference calls. Values never printed or written.
 
@@ -35,6 +36,7 @@ from pathlib import Path
 BASE = Path(__file__).resolve().parent.parent
 TOOL = Path(__file__).resolve().parent / "leakhound.py"
 DELAY = 0.7
+RETRY_DELAY = 4.0
 URL_RX = re.compile(r"https?://\S+")
 # the Zhipu usage endpoint no longer exists; asking it daily proves nothing
 BALANCE_SKIP = {"zhipu"}
@@ -63,15 +65,22 @@ def sanitize_error(e: Exception, key: str) -> str:
     return URL_RX.sub("<url>", str(e).replace(key, "<redacted>"))[:80]
 
 
-def probe(lh, vid: str, key: str, checks=None, balance_fn="default"):
+def probe(lh, vid: str, key: str, checks=None, balance_fn="default", retry_delay=RETRY_DELAY):
     """-> (state, http, balance). balance is a masked detail string or None.
-    balance_fn=None skips the balance step (offline tests)."""
+    balance_fn=None skips the balance step (offline tests). A dropped request or
+    a rate limit (0 / 429) gets one retry before the observation is called
+    INCONCLUSIVE — a transport failure is evidence of nothing."""
     checks = checks or lh.CHECKS
-    try:
-        st, body = checks[vid](key)
-        stn, bodyn = checks[vid](lh.mutate(key))
-    except Exception as e:
-        return "INCONCLUSIVE", f"error: {sanitize_error(e, key)}", None
+    for attempt in (1, 2):
+        try:
+            st, body = checks[vid](key)
+            stn, bodyn = checks[vid](lh.mutate(key))
+        except Exception as e:
+            return "INCONCLUSIVE", f"error: {sanitize_error(e, key)}", None
+        if attempt == 1 and (0 in (st, stn) or 429 in (st, stn)):
+            time.sleep(retry_delay)
+            continue
+        break
     state = classify(lh, vid, st, body, stn, bodyn)
     balance = None
     if state == "ALIVE" and vid not in BALANCE_SKIP and balance_fn is not None:
@@ -81,7 +90,7 @@ def probe(lh, vid: str, key: str, checks=None, balance_fn="default"):
                 balance = f"credit={'yes' if credit else 'no'} | {detail}" if credit is not None else "credit unknown"
         except Exception:
             pass
-    return state, f"{st}/{stn}", balance
+    return state, f"{st}/{stn}" + (" (after retry)" if attempt == 2 else ""), balance
 
 
 def live_credentials(base: Path, rv: dict) -> dict:
@@ -106,11 +115,12 @@ def live_credentials(base: Path, rv: dict) -> dict:
     return creds
 
 
-def timepoint(lh, creds: dict, checks=None, delay: float = DELAY) -> dict:
+def timepoint(lh, creds: dict, checks=None, delay: float = DELAY, retry_delay: float = RETRY_DELAY) -> dict:
     tp = {"timestamp": datetime.now(timezone.utc).isoformat(), "checked": 0, "alive": 0,
           "revoked": 0, "inconclusive": 0, "entries": []}
     for (vid, key), meta in sorted(creds.items(), key=lambda kv: (kv[1]["provider"], kv[1]["mask"])):
-        state, http, balance = probe(lh, vid, key, checks, balance_fn=None if checks else "default")
+        state, http, balance = probe(lh, vid, key, checks, balance_fn=None if checks else "default",
+                                     retry_delay=retry_delay)
         tp["checked"] += 1
         tp[state.lower()] += 1
         entry = {"provider": meta["provider"], "mask": meta["mask"], "repo": meta["repo"],
@@ -154,9 +164,19 @@ def selftest(lh) -> int:
     ok &= state == "INCONCLUSIVE" and not leaked
     print(f"[selftest] error detail sanitized                -> {'OK' if not leaked else 'FAIL: ' + http}")
     fake = {v: (lambda k: (200, b"{}") if k == key else (401, b"{}"))}
-    tp = timepoint(lh, {(v, key): {"provider": "DeepSeek", "mask": "sk-…", "repo": "o/r"}}, fake, delay=0)
+    tp = timepoint(lh, {(v, key): {"provider": "DeepSeek", "mask": "sk-…", "repo": "o/r"}}, fake, delay=0, retry_delay=0)
     ok &= tp["alive"] == 1 and key not in json.dumps(tp)
     print(f"[selftest] timepoint via stub, value never written   -> {'OK' if tp['alive'] == 1 and key not in json.dumps(tp) else 'FAIL'}")
+
+    # transport failures: one dropped request is retried, a dead transport stays INCONCLUSIVE
+    seq = iter([(0, b""), (401, b""), (200, b"{}"), (401, b"{}")])
+    state, http, _ = probe(lh, v, key, {v: (lambda k: next(seq))}, retry_delay=0)
+    ok &= state == "ALIVE" and "after retry" in http
+    print(f"[selftest] dropped request retried once             -> {'OK' if state == 'ALIVE' and 'after retry' in http else 'FAIL: ' + state + ' ' + http}")
+    calls = []
+    state, http, _ = probe(lh, v, key, {v: (lambda k: (calls.append(k) or (0, b"")))}, retry_delay=0)
+    ok &= state == "INCONCLUSIVE" and len(calls) == 4
+    print(f"[selftest] dead transport: INCONCLUSIVE after 1 retry -> {'OK' if state == 'INCONCLUSIVE' and len(calls) == 4 else 'FAIL: ' + state + ' ' + str(len(calls))}")
     print("[selftest] " + ("PASS" if ok else "FAIL"))
     return 0 if ok else 3
 
